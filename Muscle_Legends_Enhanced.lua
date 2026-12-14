@@ -27,16 +27,12 @@ function Diagnostics:Add(level, message)
 end
 
 local rawSpawn = task.spawn
+-- Mantem o mesmo comportamento do script original. Nao envolver rotinas
+-- que usam task.wait em xpcall evita interferir em corrotinas/yields.
 local function spawnTask(fn, taskName)
-    taskName = tostring(taskName or "Background task")
     return rawSpawn(function()
         elevate()
-        Diagnostics.ActiveTasks = Diagnostics.ActiveTasks + 1
-        local ok, err = xpcall(fn, debug.traceback)
-        Diagnostics.ActiveTasks = math.max(0, Diagnostics.ActiveTasks - 1)
-        if not ok then
-            Diagnostics:Add("ERROR", taskName .. ": " .. tostring(err))
-        end
+        fn()
     end)
 end
 
@@ -2672,7 +2668,7 @@ local dashFarm = GuiLibrary:CreateLabel(DashboardTab, "Farm mode: Off")
 local dashTarget = GuiLibrary:CreateLabel(DashboardTab, "Target: none")
 local dashArea = GuiLibrary:CreateLabel(DashboardTab, "Current area: -")
 local dashTime = GuiLibrary:CreateLabel(DashboardTab, "Session time: 00:00:00")
-local dashTasks = GuiLibrary:CreateLabel(DashboardTab, "Active tasks: 0")
+local dashTasks = GuiLibrary:CreateLabel(DashboardTab, "Background tasks: running")
 local dashCounters = GuiLibrary:CreateLabel(DashboardTab, "Reps: 0 | Hatched: 0 | Claims: 0")
 GuiLibrary:CreateLabel(DashboardTab, "The dashboard reads existing session data and does not start extra gameplay actions.")
 
@@ -3383,7 +3379,7 @@ spawnTask(function()
         if dashTarget then dashTarget.SetText("Target: " .. tostring(Runtime.Target)) end
         if dashArea then dashArea.SetText("Current area: " .. tostring(Runtime.CurrentArea or "-")) end
         if dashTime then dashTime.SetText(("Session time: %02d:%02d:%02d"):format(hours, minutes, seconds)) end
-        if dashTasks then dashTasks.SetText("Active tasks: " .. tostring(Diagnostics.ActiveTasks)) end
+        if dashTasks then dashTasks.SetText("Background tasks: " .. (running() and "running" or "stopped")) end
         if dashCounters then
             dashCounters.SetText(("Reps: %d | Hatched: %d | Claims: %d | Bosses: %d"):format(
                 Runtime.Reps, Runtime.Hatched, Runtime.Claimed, Runtime.BossKills))
