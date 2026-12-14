@@ -1,0 +1,3435 @@
+local function elevate()
+    if setthreadidentity then pcall(setthreadidentity, 8) end
+end
+elevate()
+
+-- Diagnosticos e controle de tarefas adicionados na versao melhorada.
+local Diagnostics = {
+    Items = {},
+    Limit = 60,
+    ActiveTasks = 0,
+    StartedAt = os.clock(),
+}
+
+function Diagnostics:Add(level, message)
+    local entry = {
+        Time = os.date("%H:%M:%S"),
+        Level = tostring(level or "INFO"),
+        Message = tostring(message),
+    }
+    table.insert(self.Items, 1, entry)
+    while #self.Items > self.Limit do
+        table.remove(self.Items)
+    end
+    if entry.Level == "ERROR" then
+        warn(("[Muscle Legends][%s] %s"):format(entry.Level, entry.Message))
+    end
+end
+
+local rawSpawn = task.spawn
+local function spawnTask(fn, taskName)
+    taskName = tostring(taskName or "Background task")
+    return rawSpawn(function()
+        elevate()
+        Diagnostics.ActiveTasks = Diagnostics.ActiveTasks + 1
+        local ok, err = xpcall(fn, debug.traceback)
+        Diagnostics.ActiveTasks = math.max(0, Diagnostics.ActiveTasks - 1)
+        if not ok then
+            Diagnostics:Add("ERROR", taskName .. ": " .. tostring(err))
+        end
+    end)
+end
+
+local RELOAD_STATE = STATE
+local ENV = (getgenv and getgenv()) or _G
+ENV.__MuscleLegendsFarm = ENV.__MuscleLegendsFarm or {}
+local SESSION = ENV.__MuscleLegendsFarm
+
+local GEN_HOST = game:GetService("CoreGui")
+local GEN_ATTR = "__MuscleLegendsFarmGeneration"
+local MY_GENERATION = (GEN_HOST:GetAttribute(GEN_ATTR) or 0) + 1
+GEN_HOST:SetAttribute(GEN_ATTR, MY_GENERATION)
+SESSION.generation = MY_GENERATION
+
+local function generationAlive()
+    return GEN_HOST:GetAttribute(GEN_ATTR) == MY_GENERATION
+end
+
+local GuiLibrary = loadstring(game:HttpGet("https://raw.githubusercontent.com/SoldoxD/libery/refs/heads/main/main"))()
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local VirtualUser = game:GetService("VirtualUser")
+
+local LocalPlayer = Players.LocalPlayer
+local rEvents = ReplicatedStorage:WaitForChild("rEvents")
+local sharedFolder = ReplicatedStorage:WaitForChild("shared")
+local GF = require(sharedFolder.modules.GlobalFunctions)
+local Data = require(ReplicatedStorage.packages.ReplicatorClient).get("Data")
+
+local muscleEvent = LocalPlayer:WaitForChild("muscleEvent")
+local machineInUse = LocalPlayer:WaitForChild("machineInUse")
+local leaderstats = LocalPlayer:WaitForChild("leaderstats")
+local Strength = leaderstats:WaitForChild("Strength")
+local Rebirths = leaderstats:WaitForChild("Rebirths")
+local Agility = LocalPlayer:WaitForChild("Agility")
+local Durability = LocalPlayer:WaitForChild("Durability")
+local Gems = LocalPlayer:WaitForChild("Gems")
+local Tokens = LocalPlayer:WaitForChild("Tokens")
+local OverchargedShards = LocalPlayer:WaitForChild("OverchargedShards")
+local currentMap = LocalPlayer:WaitForChild("currentMap")
+
+local Remotes = {
+    Machine   = rEvents:WaitForChild("machineInteractRemote"),
+    Rebirth   = rEvents:WaitForChild("rebirthRemote"),
+    Crystal   = rEvents:WaitForChild("openCrystalRemote"),
+    Chest     = rEvents:WaitForChild("checkChestRemote"),
+    Group     = rEvents:WaitForChild("groupRemote"),
+    Gift      = rEvents:WaitForChild("freeGiftClaimRemote"),
+    Wheel     = rEvents:WaitForChild("openFortuneWheelRemote"),
+    Quests    = rEvents:WaitForChild("questsEvent"),
+    EquipPet  = rEvents:WaitForChild("equipPetEvent"),
+    SellPet   = rEvents:WaitForChild("sellPetEvent"),
+    PetEvolve = rEvents:WaitForChild("petEvolveEvent"),
+    PetCraft  = rEvents:WaitForChild("petCraftRemote"),
+    Area      = rEvents:WaitForChild("areaTravelRemote"),
+    Rejoin    = rEvents:WaitForChild("rejoinServerEvent"),
+    Ultimates = rEvents:WaitForChild("ultimatesRemote"),
+    OverchargedShop = rEvents:FindFirstChild("overchargedShopRemote"),
+}
+
+local machinesFolder = workspace:WaitForChild("machinesFolder")
+local treadmillsFolder = workspace:WaitForChild("Treadmills")
+local areaTeleportParts = workspace:WaitForChild("areaTeleportParts")
+local areaCircles = workspace:WaitForChild("areaCircles")
+local crystalPrices = sharedFolder.catalogs.crystalPrices
+local gameUltimates = sharedFolder.catalogs.gameUltimatesFolder
+local fortuneWheel = sharedFolder.catalogs.fortuneWheelChances["Fortune Wheel"]
+local questCatalog = sharedFolder.catalogs:WaitForChild("Quests")
+local questsNpcs = workspace:WaitForChild("questsNpcs")
+
+local CHEST_NAMES = {"Golden Chest", "Enchanted Chest", "Magma Chest", "Mythical Chest", "Legends Chest", "Jungle Chest"}
+
+local TOOL_STATS = {
+    Weight     = {strengthGain = true},
+    Situps     = {strengthGain = true, agilityGain = true},
+    Pushups    = {strengthGain = true, agilityGain = true, durabilityGain = true},
+    Handstands = {strengthGain = true, durabilityGain = true},
+}
+
+local AREA_DEFS = {}
+do
+    local aliases = {
+        Beach = {"beach"},
+        ["Tiny Island"] = {"tinyisland", "tiny"},
+        ["Frost Gym"] = {"frost"},
+        ["Mythical Gym"] = {"mythical", "mystic"},
+        ["Eternal Gym"] = {"eternal", "inferno"},
+        ["Legends Gym"] = {"legends", "legend"},
+        ["Jungle Gym"] = {"jungle", "ancient"},
+        ["Industrial Gym"] = {"industrial"},
+        ["Muscle King Gym"] = {"muscleking", "kinggym", "king"},
+        ["Overcharged Gym"] = {"overcharged", "overcharge"},
+    }
+    local byId = {}
+    for _, circle in ipairs(areaCircles:GetChildren()) do
+        local nameValue = circle:FindFirstChild("areaName")
+        local amountValue = circle:FindFirstChild("requiredAmount")
+        local rawName = nameValue and tostring(nameValue.Value) or nil
+        local id = rawName == "Muscle King" and "Muscle King Gym" or rawName
+        if id then
+            local area = byId[id]
+            if not area then
+                area = {
+                id = id,
+                required = amountValue and tonumber(amountValue.Value) or 0,
+                aliases = aliases[id] or {id:lower():gsub("[^%w]", "")},
+                circle = circle,
+                    circles = {},
+                }
+                byId[id] = area
+                AREA_DEFS[#AREA_DEFS + 1] = area
+            end
+            area.circles[#area.circles + 1] = circle
+        end
+    end
+end
+table.sort(AREA_DEFS, function(a, b)
+    if a.required ~= b.required then return a.required < b.required end
+    return a.id < b.id
+end)
+
+local AREA_BY_ID = {}
+for _, area in ipairs(AREA_DEFS) do
+    area.label = ("%s, %d Rebirth%s required"):format(area.id, area.required, area.required == 1 and "" or "s")
+    AREA_BY_ID[area.id] = area
+end
+
+local TIMED_BOOSTS = {["Protein Egg"] = "Protein Egg", ["Tropical Shake"] = "Tropical Shake"}
+local BOOST_ACTIONS = {
+    ["Protein Bar"]    = "proteinBar",
+    ["Protein Shake"]  = "proteinShake",
+    ["Protein Egg"]    = "proteinEgg",
+    ["Energy Bar"]     = "energyBar",
+    ["Energy Shake"]   = "energyShake",
+    ["TOUGH Bar"]      = "toughBar",
+    ["ULTRA Shake"]    = "ultraShake",
+    ["Tropical Shake"] = "tropicalShake",
+}
+local INSTANT_BOOSTS = {
+    ["Protein Bar"] = true, ["Protein Shake"] = true, ["TOUGH Bar"] = true,
+    ["ULTRA Shake"] = true, ["Energy Bar"] = true, ["Energy Shake"] = true,
+}
+local SAVED_FOR_PUSH = {["ULTRA Shake"] = true, ["TOUGH Bar"] = true}
+
+local PERK_PETS = {
+    ["Swift Samurai"]   = 6000,
+    ["Powercore Hound"] = 5000,
+    ["Tribal Overlord"] = 4000,
+    ["Titanium Hydra"]  = 3000,
+    ["Speedy Sally"]    = 2000,
+}
+
+local PET_PRIORITY = {
+    ["Farm speed"] = {["Swift Samurai"] = 6, ["Powercore Hound"] = 5, ["Tribal Overlord"] = 4, ["Titanium Hydra"] = 3, ["Speedy Sally"] = 2},
+    ["Rebirths"]   = {["Tribal Overlord"] = 6, ["Speedy Sally"] = 5, ["Titanium Hydra"] = 4, ["Swift Samurai"] = 3, ["Powercore Hound"] = 2},
+    ["Raw stats"]  = {},
+}
+local RARITY_ORDER = {Basic = 1, Rare = 2, Epic = 3, Unique = 4, Advanced = 5}
+
+local ULTIMATE_PRIORITY = {
+    Speed    = {"Galaxy Gains", "+5% Rep Speed", "Golden Rebirth"},
+    Balanced = {"Galaxy Gains", "+5% Rep Speed", "Jungle Swift", "Muscle Mind", "Golden Rebirth"},
+    Rebirth  = {"Golden Rebirth", "Galaxy Gains", "+5% Rep Speed"},
+    Everything = {"Galaxy Gains", "+5% Rep Speed", "Golden Rebirth", "+1 Pet Slot", "x2 Quest Rewards", "x2 Chest Rewards", "+1 Daily Spin", "Jungle Swift", "Muscle Mind", "+10 Item Capacity", "Infernal Health", "Demon Damage"},
+}
+
+local State = {
+    Running = true,
+    FarmMode = "Off",
+    RepDelay = 0.06,
+    AutoBenchmark = false,
+    BenchmarkSeconds = 12,
+    BenchmarkEvery = 600,
+    SourcePreference = "Auto (fastest)",
+    StrengthSource = "Auto (Fastest)",
+    FarmMethod = "Auto (Fastest)",
+    SelectedMachine = "Auto (Best)",
+    SelectedTool = "Auto (Best)",
+    FarmAreas = {},
+    RotateSeconds = 120,
+    AutoRebirth = false,
+    AutoBoosts = false,
+    SaveBigBoosts = false,
+    AutoUltimates = false,
+    UltimatePlan = "Speed",
+    KeepRebirths = 0,
+    AutoChests = false,
+    AutoGroup = false,
+    AutoGifts = false,
+    AutoWheel = false,
+    AutoBuyOverchargedShop = SESSION.State and SESSION.State.AutoBuyOverchargedShop == true or false,
+    OverchargedShopItems = SESSION.State and SESSION.State.OverchargedShopItems or {},
+    AutoQuests = SESSION.State and SESSION.State.AutoQuests == true or false,
+    AutoEnchantQuest = SESSION.State and SESSION.State.AutoEnchantQuest == true or false,
+    EnchantEvolvePets = SESSION.State and SESSION.State.EnchantEvolvePets == true or false,
+    AutoHatch = false,
+    HatchCrystal = "Blue Crystal",
+    KeepCurrency = 0,
+    HatchDelay = 0.4,
+    AutoEquipPets = false,
+    PetPriority = "Farm speed",
+    AutoSellPets = false,
+    SellRarities = {},
+    AutoDeletePets = false,
+    DeletePetNames = {},
+    AutoFusePets = false,
+    FusePetNames = {},
+    AutoKillBoss = false,
+    AlwaysKingsGym = false,
+    AntiAFK = true,
+    Notify = true,
+}
+
+local Runtime = {
+    Status = "Idle",
+    Target = "none",
+    Bench = "not run",
+    FarmToken = 0,
+    Reps = 0,
+    Hatched = 0,
+    ShopBought = 0,
+    ShopStatus = "Waiting",
+    ShopFailures = {},
+    Claimed = 0,
+    Boosts = 0,
+    Upgrades = 0,
+    Evolved = 0,
+    FuseStatus = "Idle",
+    FuseRemaining = 0,
+    EnchantQuestStatus = "Waiting for enchant quest",
+    EnchantBrawlJoined = false,
+    EnchantBrawlLastTry = 0,
+    EnchantBrawlProgressAtTry = 0,
+    EnchantEvolveSpent = 0,
+    EnchantEvolveQuest = nil,
+    EnchantEvolveNextTry = 0,
+    EnchantEvolveAction = "waiting",
+    EnchantFarmSaved = nil :: any,
+    RebirthCount = 0,
+    RebirthRepRequests = 0,
+    FastRebirthAttempts = 0,
+    FastRebirthRejects = 0,
+    LastRebirthSuccessAt = 0,
+    LastRebirthNoticeAt = 0,
+    RebirthBusy = false,
+    RebirthReturnArea = nil,
+    RebirthReturnMachine = nil,
+    RebirthRecoveryUntil = 0,
+    PetFuseBusy = false,
+    BossBusy = false,
+    BossToken = 0,
+    BossStatus = "Waiting for boss",
+    BossDamage = 0,
+    BossKills = 0,
+    AreaTravelBusy = false,
+    PendingArea = nil,
+    PendingAreaUntil = 0,
+    KingLockedUntil = 0,
+    CurrentArea = nil,
+    AreaAnchor = nil,
+    KingGymAnchor = nil,
+    ActiveSourceKind = nil,
+    LastEngageReason = nil,
+    Heartbeat = 0,
+    Rates = {},
+    RatesStamp = 0,
+    RatesRebirth = -1,
+    StartClock = os.clock(),
+    StartStats = {Strength = Strength.Value, Agility = Agility.Value, Durability = Durability.Value},
+    Blacklist = {},
+}
+local Enchant = {}
+Enchant.Shop = {AllItems = "All Items"}
+Enchant.EvolveSpendLimit = 300000
+
+local char, hum, hrp
+local restartFarm
+local travelToArea
+local alive
+
+local function gf(name, ...)
+    local packed = table.pack(pcall(GF[name], ...))
+    elevate()
+    if packed[1] then return table.unpack(packed, 2, packed.n) end
+    return nil
+end
+
+function Enchant.objective()
+    local quests = LocalPlayer:FindFirstChild("Quests")
+    local folder = quests and quests:FindFirstChild("Enchant Quests")
+    if not folder then return nil end
+    for _, quest in ipairs(folder:GetChildren()) do
+        local requirements = quest:FindFirstChild("requirements")
+        if requirements then
+            for _, requirement in ipairs(requirements:GetChildren()) do
+                if requirement:IsA("NumberValue") or requirement:IsA("IntValue") then
+                    local progress = requirement:FindFirstChild("progress")
+                    return quest, requirement.Name, tonumber(progress and progress.Value) or 0,
+                        tonumber(requirement.Value) or 0
+                end
+            end
+        end
+    end
+    return nil
+end
+
+function Enchant.wantsBoss()
+    if not State.AutoEnchantQuest then return false end
+    local _, objective, progress, goal = Enchant.objective()
+    return objective == "Bosses Defeated" and progress < goal
+end
+
+function Enchant.wantsEvolve()
+    if not State.AutoEnchantQuest or not State.EnchantEvolvePets then return false end
+    local _, objective, progress, goal = Enchant.objective()
+    return objective == "Evolves" and progress < goal
+end
+
+function Enchant.bossWanted()
+    return State.AutoKillBoss or Enchant.wantsBoss()
+end
+
+local function invoke(remote, ...)
+    local packed = table.pack(pcall(remote.InvokeServer, remote, ...))
+    elevate()
+    if packed[1] then return table.unpack(packed, 2, packed.n) end
+    return nil
+end
+
+local function fire(remote, ...)
+    pcall(remote.FireServer, remote, ...)
+    elevate()
+end
+
+local function dataIndex(...)
+    local ok, v = pcall(function(...) return Data:TryIndex({...}) end, ...)
+    elevate()
+    if ok then return v end
+    return nil
+end
+
+local function running()
+    if not State.Running then return false end
+    if not generationAlive() then return false end
+    if RELOAD_STATE and RELOAD_STATE.alive and not RELOAD_STATE.alive() then return false end
+    return true
+end
+
+local function farming(token)
+    return running() and State.FarmMode ~= "Off" and token == Runtime.FarmToken
+end
+
+local function notify(title, message, kind, duration)
+    Diagnostics:Add(kind == "error" and "ERROR" or "INFO", tostring(title) .. ": " .. tostring(message))
+    if not State.Notify then return end
+    elevate()
+    pcall(function() GuiLibrary:CreateNotification(title, message, duration or 3, kind or "info") end)
+end
+
+local function bindCharacter(c)
+    char = c
+    hum = c:WaitForChild("Humanoid", 10)
+    hrp = c:WaitForChild("HumanoidRootPart", 10)
+end
+
+if LocalPlayer.Character then bindCharacter(LocalPlayer.Character) end
+
+LocalPlayer.CharacterAdded:Connect(function(c)
+    local rebirthArea = Runtime.RebirthReturnArea
+    local rebirthMachine = Runtime.RebirthReturnMachine
+    if rebirthArea then Runtime.RebirthReturnArea = nil end
+    Runtime.RebirthReturnMachine = nil
+    local pendingArea = rebirthArea == nil and Runtime.PendingArea or nil
+    local restoreArea = pendingArea ~= nil and os.clock() <= Runtime.PendingAreaUntil
+    bindCharacter(c)
+    Runtime.Blacklist = {}
+    if rebirthArea then
+        Runtime.CurrentArea = nil
+        Runtime.AreaAnchor = nil
+        Runtime.KingGymAnchor = nil
+        Runtime.Status = "Returning to " .. rebirthArea.id .. " after rebirth"
+        Runtime.AreaTravelBusy = true
+        spawnTask(function()
+            Runtime.AreaTravelBusy = false
+            if travelToArea then travelToArea(rebirthArea, true) end
+            if rebirthMachine and rebirthMachine.Parent and rebirthMachine:IsA("BasePart") and alive() then
+                hrp.CFrame = rebirthMachine.CFrame * CFrame.new(0, 5, 0)
+                hrp.AssemblyLinearVelocity = Vector3.zero
+                hrp.AssemblyAngularVelocity = Vector3.zero
+                Runtime.Target = rebirthMachine.Parent.Name
+                Runtime.Status = "At machine; waiting for rebirth cooldown"
+            end
+        end)
+    elseif restoreArea then
+        Runtime.CurrentArea = pendingArea.id
+        Runtime.AreaAnchor = hrp.CFrame
+        Runtime.KingGymAnchor = pendingArea.id == "Muscle King Gym" and hrp.CFrame or nil
+    else
+        Runtime.CurrentArea = nil
+        Runtime.AreaAnchor = nil
+        Runtime.KingGymAnchor = nil
+    end
+    Runtime.Heartbeat = os.clock()
+    if not rebirthArea and State.FarmMode ~= "Off" and not Runtime.RebirthBusy and not Runtime.BossBusy
+        and not Runtime.AreaTravelBusy and restartFarm then restartFarm() end
+end)
+
+alive = function()
+    return char and char.Parent and hum and hrp and hrp.Parent and hum.Health > 0
+end
+
+local function short(n)
+    local s = gf("shortenNumber", n)
+    if s then return s end
+    return tostring(n)
+end
+
+local function statValue(gainKey)
+    if gainKey == "strengthGain" then return Strength.Value end
+    if gainKey == "agilityGain" then return Agility.Value end
+    return Durability.Value
+end
+
+local function repsCounter()
+    local quests = LocalPlayer:FindFirstChild("Quests")
+    if not quests then return nil end
+    for _, group in ipairs(quests:GetChildren()) do
+        for _, quest in ipairs(group:GetChildren()) do
+            local req = quest:FindFirstChild("requirements")
+            local reps = req and req:FindFirstChild("Reps")
+            local progress = reps and reps:FindFirstChild("progress")
+            if progress then return progress end
+        end
+    end
+    return nil
+end
+
+local function beat()
+    Runtime.Heartbeat = os.clock()
+end
+
+local function beatWait(seconds)
+    local t0 = os.clock()
+    while os.clock() - t0 < seconds do
+        beat()
+        task.wait(0.2)
+    end
+end
+
+local function anchorAt(cf)
+    if not alive() then return end
+    hrp.CFrame = cf
+    hrp.AssemblyLinearVelocity = Vector3.zero
+    hrp.AssemblyAngularVelocity = Vector3.zero
+end
+
+local function settleOnGround(skipWait)
+    if not alive() then return false end
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    params.FilterDescendantsInstances = {char}
+    params.IgnoreWater = true
+    params.RespectCanCollide = true
+    local result = workspace:Raycast(hrp.Position + Vector3.new(0, 8, 0), Vector3.new(0, -160, 0), params)
+    if not result then return false end
+    local clearance = hum.HipHeight + (hrp.Size.Y / 2) + 0.1
+    local rotation = hrp.CFrame.Rotation
+    anchorAt(CFrame.new(result.Position + Vector3.new(0, clearance, 0)) * rotation)
+    pcall(function() hum.Sit = false end)
+    pcall(function() hum:ChangeState(Enum.HumanoidStateType.GettingUp) end)
+    if not skipWait then task.wait(0.15) end
+    return true
+end
+
+local function isMounted()
+    return char and (char:GetAttribute("MachineStandingMount") == true
+        or char:GetAttribute("MachineScaleFrozen") == true
+        or (hum and hum.SeatPart ~= nil))
+end
+
+local function unseat()
+    if not hum then return end
+    pcall(function() hum.Sit = false end)
+    pcall(function() hum:ChangeState(Enum.HumanoidStateType.Jumping) end)
+    if hum.SeatPart then
+        for _, w in ipairs(hum.SeatPart:GetChildren()) do
+            if w:IsA("Weld") and w.Name == "SeatWeld" then pcall(function() w:Destroy() end) end
+        end
+    end
+end
+
+local function leaveMachine()
+    invoke(Remotes.Machine, "leaveMachine")
+    unseat()
+    local t = os.clock()
+    while isMounted() and os.clock() - t < 4 do
+        beat()
+        unseat()
+        task.wait(0.15)
+    end
+    task.wait(0.15)
+    beat()
+    return not isMounted()
+end
+
+local function blacklisted(inst)
+    local until_ = Runtime.Blacklist[inst]
+    return until_ ~= nil and until_ > os.clock()
+end
+
+local function meetsRequirements(inst)
+    local req = inst:FindFirstChild("requirements")
+    if not req then return true end
+    return gf("checkIfPlayerCanUseMachine", LocalPlayer, req) == true
+end
+
+local function findTool(name)
+    return LocalPlayer.Backpack:FindFirstChild(name) or (char and char:FindFirstChild(name))
+end
+
+local function toolUsable(toolOrName)
+    local tool = typeof(toolOrName) == "Instance" and toolOrName or findTool(toolOrName)
+    if not tool then return false end
+    local amount = tool:FindFirstChild("requiredAmount")
+    local kind = tool:FindFirstChild("requiredType")
+    if not amount or not kind then return true end
+    local have = Strength.Value
+    if kind.Value == "Agility" then have = Agility.Value
+    elseif kind.Value == "Durability" then have = Durability.Value end
+    return have >= amount.Value
+end
+
+local function equipTool(name)
+    local tool = findTool(name)
+    if not tool or not hum then return false end
+    pcall(function() hum:EquipTool(tool) end)
+    return true
+end
+
+local function equipToolInstance(tool)
+    if not tool or not tool.Parent or not hum then return false end
+    pcall(function() hum:EquipTool(tool) end)
+    return true
+end
+
+local function heldToolInstance()
+    return char and char:FindFirstChildOfClass("Tool") or nil
+end
+
+local function normalizeName(value)
+    return tostring(value or ""):lower():gsub("[^%w]", "")
+end
+
+local function numericValue(value)
+    if type(value) == "number" then return value end
+    if typeof(value) == "Instance" then
+        if value:IsA("IntValue") or value:IsA("NumberValue") then return value.Value end
+    end
+    return nil
+end
+
+local function rebirthRequirement(inst)
+    if not inst then return nil end
+    for name, value in pairs(inst:GetAttributes()) do
+        if normalizeName(name):find("rebirth", 1, true) then
+            local number = numericValue(value)
+            if number then return number end
+        end
+    end
+    for _, child in ipairs(inst:GetDescendants()) do
+        if normalizeName(child.Name):find("rebirth", 1, true) then
+            local number = numericValue(child)
+            if number then return number end
+        end
+    end
+    return nil
+end
+
+local function instancePosition(inst)
+    if not inst then return nil end
+    if inst:IsA("BasePart") then return inst.Position end
+    if inst:IsA("Model") and inst.PrimaryPart then return inst.PrimaryPart.Position end
+    local part = inst:FindFirstChildWhichIsA("BasePart", true)
+    return part and part.Position or nil
+end
+
+local function areaDestinationPad(area)
+    if not area or not areaTeleportParts then return nil end
+    for _, part in ipairs(areaTeleportParts:GetChildren()) do
+        local partName = normalizeName(part.Name)
+        for _, alias in ipairs(area.aliases) do
+            if partName:find("to" .. alias, 1, true) and part:IsA("BasePart") then
+                return part
+            end
+        end
+    end
+    return nil
+end
+
+local function areaForInstance(inst)
+    if not inst then return nil end
+    local name = normalizeName(inst.Name)
+    for i = #AREA_DEFS, 1, -1 do
+        local area = AREA_DEFS[i]
+        for _, alias in ipairs(area.aliases) do
+            if name:find(alias, 1, true) then return area end
+        end
+    end
+    local required = rebirthRequirement(inst)
+    if required ~= nil then
+        local matched, matches
+        matches = 0
+        for _, area in ipairs(AREA_DEFS) do
+            if area.required == required then
+                matched = area
+                matches = matches + 1
+            end
+        end
+        if matches == 1 then return matched end
+    end
+    -- Destination pads live inside their actual farm regions. Only accept a
+    -- spatial match within that region; choosing the globally nearest pad made
+    -- unrelated/hidden machines look like Beach machines.
+    local position = instancePosition(inst)
+    local nearest, nearestDistance
+    if position then
+        for _, area in ipairs(AREA_DEFS) do
+            local pad = areaDestinationPad(area)
+            if pad then
+                local distance = (position - pad.Position).Magnitude
+                if not nearestDistance or distance < nearestDistance then
+                    nearest, nearestDistance = area, distance
+                end
+            end
+        end
+    end
+    if nearest and nearestDistance <= 1600 then return nearest end
+    return nil
+end
+
+local function areaSelected(area)
+    local selected = State.FarmAreas
+    return area and type(selected) == "table"
+        and (selected[area.label] == true or selected[area.id] == true)
+end
+
+local function sourceAreaAllowed(inst)
+    local area = areaForInstance(inst)
+    return area ~= nil and areaSelected(area)
+end
+
+local function machineSelected(inst)
+    if State.FarmMethod ~= "Machines" then return true end
+    local chosen = State.SelectedMachine
+    return chosen == nil or chosen == "Auto (Best)" or (inst and chosen == inst.Name)
+end
+
+local function inventoryTrainingTools()
+    local list, seen = {}, {}
+    local function scan(container)
+        if not container then return end
+        for _, tool in ipairs(container:GetChildren()) do
+            if tool:IsA("Tool") and not seen[tool] then
+                seen[tool] = true
+                list[#list + 1] = tool
+            end
+        end
+    end
+    scan(LocalPlayer.Backpack)
+    scan(char)
+    return list
+end
+
+local function machineSources(gainKey)
+    local list = {}
+    for _, m in ipairs(machinesFolder:GetChildren()) do
+        local gain = m:FindFirstChild(gainKey)
+        local seat = m.PrimaryPart
+        local repTime = m:FindFirstChild("repTime")
+        local kingLocked = m:GetAttribute("IsKingMachine") == true
+            and (Runtime.KingLockedUntil or 0) > os.clock()
+        if gain and seat and seat:IsA("Seat") and machineSelected(m) and sourceAreaAllowed(m)
+            and not kingLocked and not blacklisted(m) and meetsRequirements(m) then
+            local rt = repTime and repTime.Value or 1
+            if rt <= 0 then rt = 1 end
+            table.insert(list, {
+                kind = "machine", key = "M:" .. m.Name, model = m, seat = seat,
+                gain = gain.Value, repTime = rt, estimate = gain.Value / rt,
+                label = m.Name .. " (+" .. gain.Value .. "/" .. rt .. "s)",
+            })
+        end
+    end
+    table.sort(list, function(a, b) return a.estimate > b.estimate end)
+    return list
+end
+
+local function toolSources(gainKey)
+    local list = {}
+    for _, tool in ipairs(inventoryTrainingTools()) do
+        local stats = TOOL_STATS[tool.Name]
+        local gain = tool:FindFirstChild(gainKey)
+        local supports = (gain and type(gain.Value) == "number") or (stats and stats[gainKey])
+        local normalDumbbellOnly = State.FarmMethod == "Tools" and gainKey == "strengthGain"
+        local chosen = normalDumbbellOnly and tool.Name == "Weight"
+            or (not normalDumbbellOnly and (State.FarmMethod ~= "Tools" or State.SelectedTool == nil
+                or State.SelectedTool == "Auto (Best)" or State.SelectedTool == tool.Name))
+        if supports and chosen and toolUsable(tool) then
+            local repTime = tool:FindFirstChild("repTime")
+            local rt = repTime and repTime.Value or 1
+            if rt <= 0 then rt = 1 end
+            local amount = gain and gain.Value or 0
+            table.insert(list, {
+                kind = "tool", key = ("T:%s:%s:%s"):format(tool.Name, amount, rt),
+                tool = tool, toolName = tool.Name,
+                gain = amount, repTime = rt, estimate = amount / rt,
+                equipped = tool.Parent == char,
+                label = tool.Name .. " tool",
+            })
+        end
+    end
+    table.sort(list, function(a, b)
+        if a.estimate ~= b.estimate then return a.estimate > b.estimate end
+        if a.equipped ~= b.equipped then return a.equipped end
+        return a.toolName < b.toolName
+    end)
+    return list
+end
+
+local function candidateSources(gainKey)
+    local machines = machineSources(gainKey)
+    local tools = toolSources(gainKey)
+    if #machines == 0 and #tools == 0 and next(Runtime.Blacklist) then
+        Runtime.Blacklist = {}
+        machines = machineSources(gainKey)
+        tools = toolSources(gainKey)
+    end
+    local out = {}
+    local preference = State.FarmMethod or "Auto (Fastest)"
+    local toolsOnly = preference == "Tools"
+    local machinesOnly = preference == "Machines"
+    if not toolsOnly then
+        for i = 1, math.min(2, #machines) do table.insert(out, machines[i]) end
+    end
+    if not machinesOnly then
+        if tools[1] then table.insert(out, tools[1]) end
+    end
+    if #out == 0 then
+        if not toolsOnly and machines[1] then table.insert(out, machines[1]) end
+        if not machinesOnly and tools[1] then table.insert(out, tools[1]) end
+    end
+    return out
+end
+
+local function findAreaPad(area)
+    return areaDestinationPad(area)
+end
+
+local function selectedToolArea()
+    local best
+    for _, area in ipairs(AREA_DEFS) do
+        if areaSelected(area) and area.required <= Rebirths.Value
+            and (not best or area.required >= best.required) then
+            best = area
+        end
+    end
+    return best
+end
+
+local function insideRecordedArea(area)
+    return area and alive() and Runtime.CurrentArea == area.id and Runtime.AreaAnchor ~= nil
+        and (hrp.Position - Runtime.AreaAnchor.Position).Magnitude <= 1000
+end
+
+local areaControllerCache
+local function travelToOvercharged(area)
+    if not alive() or not area or not area.circle then return false end
+    if currentMap.Value == area.id then return true end
+    local trigger = area.circle:FindFirstChild("circleInner")
+    if not trigger or not trigger:IsA("BasePart") then return false end
+    if not areaControllerCache then
+        local ok, controller = pcall(require, ReplicatedStorage.client.controllers.AreaController)
+        elevate()
+        if ok then areaControllerCache = controller end
+    end
+    if not areaControllerCache then return false end
+
+    -- The updated server rejects a bare travelToArea invocation for this gym.
+    -- Replicate standing inside its circle so AreaController selects the circle,
+    -- then use the same confirmation path as the game's Travel button.
+    local settleUntil = os.clock() + 0.4
+    while running() and alive() and os.clock() < settleUntil do
+        anchorAt(trigger.CFrame)
+        beat()
+        task.wait(0.03)
+    end
+    pcall(areaControllerCache.HandleAreaEntered, areaControllerCache, area.circle)
+    elevate()
+    pcall(areaControllerCache.ConfirmTravel, areaControllerCache)
+    elevate()
+    local deadline = os.clock() + 8
+    while running() and alive() and currentMap.Value ~= area.id and os.clock() < deadline do
+        beat()
+        task.wait(0.05)
+    end
+    return currentMap.Value == area.id
+end
+
+travelToArea = function(area, instant)
+    if not area or not alive() then return false end
+    if insideRecordedArea(area) then
+        if area.id == "Muscle King Gym" then Runtime.KingGymAnchor = Runtime.KingGymAnchor or hrp.CFrame end
+        return true
+    end
+    Runtime.CurrentArea = nil
+    if isMounted() and not leaveMachine() then return false end
+    Runtime.AreaTravelBusy = true
+    Runtime.PendingArea = area
+    Runtime.PendingAreaUntil = os.clock() + 15
+    Runtime.Status = "Travelling to " .. area.id
+    local arrived = false
+    local originalCharacter = char
+    local before = hrp.Position
+
+    local travelCircle = area.circle
+    local nearestCircleDistance
+    for _, circle in ipairs(area.circles or {}) do
+        local position = instancePosition(circle)
+        if position then
+            local distance = (hrp.Position - position).Magnitude
+            if not nearestCircleDistance or distance < nearestCircleDistance then
+                travelCircle, nearestCircleDistance = circle, distance
+            end
+        end
+    end
+    if area.id == "Overcharged Gym" and travelCircle then
+        arrived = travelToOvercharged(area)
+    elseif travelCircle and not instant then
+        invoke(Remotes.Area, "travelToArea", travelCircle)
+        local deadline = os.clock() + 2
+        while running() and os.clock() < deadline do
+            if alive() and (char ~= originalCharacter or (hrp.Position - before).Magnitude > 50) then
+                arrived = true
+                break
+            end
+            beat()
+            task.wait(0.1)
+        end
+    end
+
+    if not arrived then
+        local pad = findAreaPad(area)
+        if not pad then
+            Runtime.AreaTravelBusy = false
+            Runtime.PendingArea = nil
+            return false
+        end
+        local deadline = os.clock() + 5
+        while running() and not alive() and os.clock() < deadline do task.wait(0.1) end
+        if alive() then
+            local lift = (pad.Size.Y / 2) + (hrp.Size.Y / 2) + 0.15
+            anchorAt(pad.CFrame * CFrame.new(0, lift, 0))
+            beat()
+            if not instant then task.wait(0.2) end
+            arrived = true
+        end
+    end
+
+    if arrived then
+        if not instant then task.wait(0.25) end
+        settleOnGround(instant)
+        Runtime.CurrentArea = area.id
+        Runtime.AreaAnchor = hrp.CFrame
+        if area.id == "Muscle King Gym" then Runtime.KingGymAnchor = hrp.CFrame end
+        if State.FarmMode == "Off" then Runtime.Status = "At " .. area.id end
+        Runtime.PendingAreaUntil = os.clock() + 3
+        task.delay(3, function()
+            if Runtime.PendingArea == area and os.clock() >= Runtime.PendingAreaUntil then
+                Runtime.PendingArea = nil
+            end
+        end)
+    else
+        Runtime.PendingArea = nil
+    end
+    Runtime.AreaTravelBusy = false
+    return arrived
+end
+
+local teleportToKingsGym
+
+local function prepareToolArea()
+    local area = selectedToolArea()
+    if area then
+        local deadline = os.clock() + 0.4
+        while Runtime.AreaTravelBusy and alive() and os.clock() < deadline do
+            beat()
+            task.wait(0.02)
+        end
+        if Runtime.AreaTravelBusy then return false end
+        return travelToArea(area, os.clock() < Runtime.RebirthRecoveryUntil)
+    end
+    if State.AlwaysKingsGym then return teleportToKingsGym and teleportToKingsGym() end
+    return true
+end
+
+local function engageMachine(source)
+    Runtime.ActiveSourceKind = "outside"
+    Runtime.LastEngageReason = nil
+    if not alive() then return false end
+    if char:GetAttribute("IsRebirthing") == true then
+        Runtime.Status = "At machine; waiting for rebirth cooldown"
+        local deadline = os.clock() + 8
+        while alive() and char:GetAttribute("IsRebirthing") == true and os.clock() < deadline do
+            beat()
+            task.wait(0.05)
+        end
+    end
+    if isMounted() and not leaveMachine() then
+        Runtime.Status = "Stuck on a machine, retrying"
+        task.wait(0.1)
+        return false
+    end
+    -- The server validates the player's replicated position. Calling useMachine
+    -- immediately after PivotTo races that replication and returns false/nil even
+    -- though pressing E works. Stay on the same target long enough for the server
+    -- to see us, and retry that target instead of blacklisting it and teleporting
+    -- around the area.
+    local lastReason
+    for attempt = 1, 3 do
+        if not alive() or not source.seat.Parent then return false end
+        if source.seat.Occupant ~= nil and source.seat.Occupant ~= hum then
+            Runtime.LastEngageReason = "occupied"
+            Runtime.Blacklist[source.model] = os.clock() + 0.75
+            return false
+        end
+
+        Runtime.Target = source.label
+        Runtime.Status = attempt == 1
+            and ("Starting " .. source.model.Name)
+            or ("Retrying " .. source.model.Name .. " (" .. attempt .. "/3)")
+        beat()
+        anchorAt(source.seat.CFrame * CFrame.new(0, 3, 0))
+        task.wait(attempt == 1 and 0.25 or 0.18)
+        if not alive() then return false end
+
+        local res, reason = invoke(Remotes.Machine, "useMachine", source.seat)
+        lastReason = reason
+        local deadline = os.clock() + 0.75
+        while alive() and machineInUse.Value ~= source.seat and os.clock() < deadline do
+            beat()
+            task.wait(0.03)
+        end
+        if res == true or machineInUse.Value == source.seat or hum.SeatPart == source.seat then
+            Runtime.Blacklist[source.model] = nil
+            Runtime.LastEngageReason = nil
+            break
+        end
+        if reason == "isKingMachine" then break end
+    end
+
+    if machineInUse.Value ~= source.seat and hum.SeatPart ~= source.seat then
+        Runtime.LastEngageReason = lastReason or "server position not ready"
+        if lastReason == "isKingMachine" then
+            Runtime.KingLockedUntil = os.clock() + 1
+        end
+        return false
+    end
+    local area = areaForInstance(source.model)
+    if area then
+        Runtime.CurrentArea = area.id
+        Runtime.AreaAnchor = source.seat.CFrame
+    end
+    return machineInUse.Value == source.seat
+end
+
+local function engageTool(source)
+    Runtime.ActiveSourceKind = "tool"
+    if isMounted() and not leaveMachine() then
+        Runtime.Status = "Stuck on a machine, retrying"
+        task.wait(0.5)
+        return false
+    end
+    if not prepareToolArea() then
+        Runtime.Status = "Could not reach a selected farm area"
+        return false
+    end
+    local currentTool = findTool(source.toolName)
+    if not currentTool then
+        Runtime.Status = "Selected tool is no longer in inventory"
+        return false
+    end
+    source.tool = currentTool
+    if heldToolInstance() == currentTool then return true end
+    settleOnGround(true)
+    beat()
+    equipToolInstance(currentTool)
+    local deadline = os.clock() + 0.4
+    while alive() and heldToolInstance() ~= currentTool and os.clock() < deadline do
+        beat()
+        task.wait(0.02)
+    end
+    return heldToolInstance() == currentTool
+end
+
+local function engage(source)
+    Runtime.LastEngageReason = nil
+    if source.kind == "machine" then return engageMachine(source) end
+    return engageTool(source)
+end
+
+local function repOnce(source)
+    if source.kind == "machine" then
+        muscleEvent:FireServer("rep", source.seat)
+    else
+        muscleEvent:FireServer("rep")
+    end
+    Runtime.Reps = Runtime.Reps + 1
+end
+
+local function sourceHealthy(source)
+    if source.kind == "machine" then return machineInUse.Value == source.seat end
+    return heldToolInstance() == source.tool and not isMounted()
+end
+
+local function measureSource(source, gainKey, token)
+    if not engage(source) then return -1 end
+    local counter = repsCounter()
+    local prime = os.clock()
+    while os.clock() - prime < 2 and farming(token) do
+        beat()
+        repOnce(source)
+        task.wait(State.RepDelay)
+    end
+    local before = statValue(gainKey)
+    local beforeReps = counter and counter.Value or 0
+    local seconds = math.max(6, State.BenchmarkSeconds)
+    local t0 = os.clock()
+    while os.clock() - t0 < seconds and farming(token) do
+        if not sourceHealthy(source) then break end
+        beat()
+        repOnce(source)
+        task.wait(State.RepDelay)
+    end
+    if not farming(token) then return -1 end
+    local window = os.clock() - t0
+    beatWait(8)
+    local delta = statValue(gainKey) - before
+    local landed = counter and (counter.Value - beforeReps) or nil
+    if delta <= 0 and (landed == nil or landed <= 0) then return -1 end
+    return delta / window
+end
+
+local function runBenchmark(gainKey, token, list, onlyMissing)
+    local todo = {}
+    for _, source in ipairs(list) do
+        if not onlyMissing or Runtime.Rates[source.key] == nil then table.insert(todo, source) end
+    end
+    if #todo == 0 then return end
+    for _, source in ipairs(todo) do
+        if not farming(token) then return end
+        Runtime.Status = "Benchmarking " .. source.label
+        Runtime.Rates[source.key] = measureSource(source, gainKey, token)
+    end
+    if not onlyMissing then Runtime.RatesStamp = os.clock() end
+    local parts = {}
+    for _, source in ipairs(list) do
+        local r = Runtime.Rates[source.key]
+        parts[#parts + 1] = ("%s %s"):format(source.label, r and (r < 0 and "unavailable" or string.format("%.0f/s", r)) or "?")
+    end
+    Runtime.Bench = table.concat(parts, "  |  ")
+end
+
+local function pickSource(gainKey, token)
+    local list = candidateSources(gainKey)
+    if #list == 0 then return nil end
+    -- Strength sources all use the same player multipliers, so gain / repTime
+    -- ranks them exactly without a long benchmark after every rebirth.
+    if State.AutoBenchmark and gainKey ~= "strengthGain" then
+        local full = os.clock() - Runtime.RatesStamp > State.BenchmarkEvery
+        if full then Runtime.Rates = {} end
+        runBenchmark(gainKey, token, list, not full)
+        if token ~= Runtime.FarmToken then return nil end
+    end
+    local best, bestScore
+    for _, source in ipairs(list) do
+        local score = Runtime.Rates[source.key]
+        if score == nil then score = source.estimate end
+        if not bestScore or score > bestScore then best, bestScore = source, score end
+    end
+    if bestScore and bestScore < 0 then
+        Runtime.Blacklist = {}
+        Runtime.Rates = {}
+        Runtime.Bench = "all sources failed, retrying by estimate"
+        best, bestScore = nil, nil
+        for _, source in ipairs(candidateSources(gainKey)) do
+            if not bestScore or source.estimate > bestScore then best, bestScore = source, source.estimate end
+        end
+    end
+    return best
+end
+
+local function rebirthTarget()
+    local need = gf("calculateRequiredRebirthStrength", Rebirths.Value, LocalPlayer)
+    if type(need) == "number" then return need end
+    return math.huge
+end
+
+local function canRebirth(allowDuringRebirth)
+    if not allowDuringRebirth and char and char:GetAttribute("IsRebirthing") == true then return false end
+    if LocalPlayer:GetAttribute("LastMapCFrame") ~= nil then return false end
+    return Strength.Value >= rebirthTarget()
+end
+
+local function boostActive(name)
+    local folder = LocalPlayer:FindFirstChild("boostTimersFolder")
+    local entry = folder and folder:FindFirstChild(name)
+    return entry ~= nil and entry.Value > 0
+end
+
+local function boostAction(name)
+    local known = BOOST_ACTIONS[name]
+    if known then return known end
+    local parts = {}
+    for word in tostring(name):gmatch("%S+") do
+        if #parts == 0 then
+            parts[1] = word:lower()
+        else
+            parts[#parts + 1] = word:sub(1, 1):upper() .. word:sub(2):lower()
+        end
+    end
+    return table.concat(parts)
+end
+
+local function useConsumable(tool)
+    if not hum or not char or not tool or not tool.Parent then return false end
+    beat()
+    local consumables = LocalPlayer:FindFirstChild("consumablesFolder")
+    local before = consumables and #consumables:GetChildren() or 0
+    pcall(function() hum:EquipTool(tool) end)
+    local t = os.clock()
+    while char:FindFirstChildOfClass("Tool") ~= tool and os.clock() - t < 1.5 do
+        beat()
+        task.wait(0.1)
+    end
+    if char:FindFirstChildOfClass("Tool") ~= tool then return false end
+    fire(muscleEvent, boostAction(tool.Name), tool)
+    local t2 = os.clock()
+    local function consumed()
+        if tool.Parent == nil then return true end
+        return consumables ~= nil and #consumables:GetChildren() < before
+    end
+    while not consumed() and os.clock() - t2 < 2.5 do
+        beat()
+        task.wait(0.15)
+    end
+    if not consumed() then return false end
+    Runtime.Boosts = Runtime.Boosts + 1
+    return true
+end
+
+local function useBoosts(forPush)
+    if isMounted() then leaveMachine() end
+    local used, failed = 0, 0
+    for _, tool in ipairs(LocalPlayer.Backpack:GetChildren()) do
+        if not running() then break end
+        if tool.Parent and TIMED_BOOSTS[tool.Name] and not boostActive(tool.Name) then
+            if useConsumable(tool) then
+                used = used + 1
+                notify("Boost", "Activated " .. tool.Name, "success")
+            else
+                failed = failed + 1
+            end
+        end
+    end
+    for _, tool in ipairs(LocalPlayer.Backpack:GetChildren()) do
+        if not running() then break end
+        if tool.Parent and INSTANT_BOOSTS[tool.Name] then
+            local hold = State.SaveBigBoosts and SAVED_FOR_PUSH[tool.Name] and not forPush
+            if not hold then
+                if useConsumable(tool) then used = used + 1 else failed = failed + 1 end
+            end
+        end
+    end
+    if hum then pcall(function() hum:UnequipTools() end) end
+    if used > 0 then
+        notify("Boosts", used .. " consumable(s) used", "success")
+    elseif failed > 0 then
+        notify("Boosts", "none consumed (" .. failed .. " rejected)", "warning")
+    end
+    return used, failed
+end
+
+local function upgradeUltimates()
+    local plan = ULTIMATE_PRIORITY[State.UltimatePlan] or ULTIMATE_PRIORITY.Speed
+    local done = 0
+    for _, name in ipairs(plan) do
+        if not running() then break end
+        local entry = gameUltimates:FindFirstChild(name)
+        if entry then
+            local maxUp = entry:FindFirstChild("maxUpgrades")
+            local level = dataIndex("ultimatesFolder", name) or 0
+            if type(level) ~= "number" then level = 0 end
+            if not maxUp or level < maxUp.Value then
+                local cost = gf("calculateUltimateRebirthCost", entry, level)
+                if type(cost) == "number" and Rebirths.Value - cost >= State.KeepRebirths then
+                    if invoke(Remotes.Ultimates, "upgradeUltimate", name) == true then
+                        done = done + 1
+                        Runtime.Upgrades = Runtime.Upgrades + 1
+                        notify("Ultimate", name .. " -> level " .. (level + 1), "success")
+                        task.wait(0.4)
+                    end
+                end
+            end
+        end
+    end
+    return done
+end
+
+local function doRebirth()
+    if State.AutoBoosts and State.SaveBigBoosts and Strength.Value < rebirthTarget() then
+        useBoosts(true)
+    end
+    local returnMachine = machineInUse.Value
+    if isMounted() then leaveMachine() end
+    local currentFarmArea = AREA_BY_ID[Runtime.CurrentArea]
+    local returnArea = currentFarmArea and areaSelected(currentFarmArea) and currentFarmArea or selectedToolArea()
+    if not returnArea and State.AlwaysKingsGym then returnArea = AREA_BY_ID["Muscle King Gym"] end
+    Runtime.RebirthReturnArea = returnArea
+    Runtime.RebirthReturnMachine = returnArea and returnMachine or nil
+    Runtime.RebirthRecoveryUntil = os.clock() + 12
+    Runtime.PendingArea = nil
+    Runtime.PendingAreaUntil = 0
+    local beforeStrength = Strength.Value
+    local beforeRebirths = Rebirths.Value
+    local res = invoke(Remotes.Rebirth, "rebirthRequest")
+    if res == true then
+        Runtime.RebirthCount = Runtime.RebirthCount + 1
+        Runtime.LastRebirthSuccessAt = os.clock()
+        if os.clock() - Runtime.LastRebirthNoticeAt >= 60 then
+            Runtime.LastRebirthNoticeAt = os.clock()
+            notify("Rebirth", "Auto rebirth is running (now " .. tostring(Rebirths.Value) .. ")", "success")
+        end
+    end
+    if res ~= true then
+        Runtime.RebirthReturnArea = nil
+        Runtime.RebirthReturnMachine = nil
+        Runtime.RebirthRecoveryUntil = 0
+    end
+    local t = os.clock()
+    local sawReset, sawLock = false, false
+    while res == true and os.clock() - t < 8 do
+        beat()
+        if Rebirths.Value > beforeRebirths or Strength.Value < beforeStrength then sawReset = true end
+        local rebirthing = char and char:GetAttribute("IsRebirthing") == true
+        if rebirthing then sawLock = true end
+        if sawReset and alive() and not rebirthing and (sawLock or os.clock() - t > 1) then break end
+        task.wait(0.03)
+    end
+    Runtime.Blacklist = {}
+    if State.AutoUltimates then pcall(upgradeUltimates) end
+    return res == true
+end
+
+local function fastStrengthToolFarm()
+    if State.FarmMode ~= "Strength" or Runtime.BossBusy or isMounted() then return false end
+    if State.FarmMethod == "Tools" then return true end
+    if State.FarmMethod == "Machines" then return false end
+    local held = heldToolInstance()
+    return Runtime.ActiveSourceKind == "tool" or (held ~= nil and held.Name == "Weight")
+end
+
+local function rebirthChain(maxCount, spendBoosts, fastTools)
+    maxCount = maxCount or 50
+    if fastTools then
+        local gained, nextAttempt = 0, 0
+        local targetRebirths, target = nil, math.huge
+        while running() and State.AutoRebirth and fastStrengthToolFarm() and gained < maxCount do
+            beat()
+            if Rebirths.Value ~= targetRebirths then
+                targetRebirths = Rebirths.Value
+                target = rebirthTarget()
+            end
+            if alive() and Strength.Value >= target and LocalPlayer:GetAttribute("LastMapCFrame") == nil
+                and os.clock() >= nextAttempt then
+                if isMounted() then leaveMachine() end
+                local previousArea = Runtime.RebirthReturnArea
+                local previousMachine = Runtime.RebirthReturnMachine
+                local currentArea = AREA_BY_ID[Runtime.CurrentArea]
+                local returnArea = currentArea and areaSelected(currentArea) and currentArea or selectedToolArea()
+                if not returnArea and State.AlwaysKingsGym then returnArea = AREA_BY_ID["Muscle King Gym"] end
+                Runtime.RebirthReturnArea = returnArea
+                Runtime.RebirthReturnMachine = nil
+                Runtime.Status = "Requesting rebirth (" .. (gained + 1) .. ")"
+                Runtime.FastRebirthAttempts = Runtime.FastRebirthAttempts + 1
+                local res = invoke(Remotes.Rebirth, "rebirthRequest")
+                if res == true then
+                    gained = gained + 1
+                    Runtime.RebirthCount = Runtime.RebirthCount + 1
+                    Runtime.LastRebirthSuccessAt = os.clock()
+                    Runtime.RebirthRecoveryUntil = os.clock() + 12
+                    Runtime.Status = "Rebirthing (" .. gained .. ")"
+                    if os.clock() - Runtime.LastRebirthNoticeAt >= 60 then
+                        Runtime.LastRebirthNoticeAt = os.clock()
+                        notify("Rebirth", "Auto rebirth is running (now " .. tostring(Rebirths.Value) .. ")", "success")
+                    end
+                    if State.AutoUltimates then pcall(upgradeUltimates) end
+                    nextAttempt = os.clock() + 0.05
+                else
+                    Runtime.RebirthReturnArea = previousArea
+                    Runtime.RebirthReturnMachine = previousMachine
+                    Runtime.FastRebirthRejects = Runtime.FastRebirthRejects + 1
+                    Runtime.Status = "Rebirth ready; waiting for server"
+                    local earliest = Runtime.LastRebirthSuccessAt + 5.5
+                    nextAttempt = Runtime.LastRebirthSuccessAt > 0 and os.clock() < earliest
+                        and earliest or (os.clock() + 0.1)
+                end
+            end
+            task.wait(0.03)
+        end
+        if gained > 1 then notify("Rebirth", gained .. " rebirths chained", "success", 5) end
+        return gained
+    end
+    local gained = 0
+    for _ = 1, maxCount do
+        if not running() then break end
+        if not canRebirth() and spendBoosts then
+            local before = Strength.Value
+            Runtime.Status = "Topping up for rebirth"
+            useBoosts(true)
+            if Strength.Value <= before then break end
+        end
+        if not canRebirth() then break end
+        Runtime.Status = "Rebirthing (" .. (gained + 1) .. ")"
+        if not doRebirth() then break end
+        gained = gained + 1
+        task.wait()
+    end
+    if gained > 1 then
+        notify("Rebirth", gained .. " rebirths chained", "success", 5)
+    end
+    return gained
+end
+
+local function requestAutoRebirth()
+    local fastTools = fastStrengthToolFarm()
+    if not running() or not State.AutoRebirth or Runtime.RebirthBusy or Runtime.BossBusy
+        or not canRebirth(fastTools) then return false end
+    Runtime.RebirthBusy = true
+    Runtime.FarmToken = Runtime.FarmToken + 1
+    spawnTask(function()
+        local gained = rebirthChain(fastTools and math.huge or 50, false, fastTools)
+        Runtime.RebirthBusy = false
+        if State.FarmMode ~= "Off" and restartFarm then restartFarm() end
+    end)
+    return true
+end
+
+Strength.Changed:Connect(function()
+    if running() and State.AutoRebirth then requestAutoRebirth() end
+end)
+
+-- Keep the normal dumbbell rep stream alive while the regular farm loop is
+-- paused for auto-rebirth. The game may reject reps during its rebirth lock,
+-- but this lets the first eligible rep through without waiting for farm setup.
+spawnTask(function()
+    local lastEquipTry = 0
+    while running() do
+        if Runtime.RebirthBusy and fastStrengthToolFarm() and alive() then
+            local held = heldToolInstance()
+            if held and held.Name == "Weight" then
+                local ok = pcall(muscleEvent.FireServer, muscleEvent, "rep")
+                elevate()
+                if ok then
+                    Runtime.Reps = Runtime.Reps + 1
+                    Runtime.RebirthRepRequests = Runtime.RebirthRepRequests + 1
+                end
+            elseif os.clock() - lastEquipTry >= 0.1 then
+                lastEquipTry = os.clock()
+                equipTool("Weight")
+            end
+            task.wait(math.max(0.03, State.RepDelay))
+        else
+            task.wait(0.05)
+        end
+    end
+end)
+
+spawnTask(function()
+    while running() do
+        if State.AutoRebirth then requestAutoRebirth() end
+        task.wait(0.25)
+    end
+end)
+
+local function resolveMode()
+    if State.FarmMode ~= "Rotate" then return State.FarmMode end
+    local order = {"Strength", "Agility", "Durability"}
+    local span = math.max(State.RotateSeconds, 15)
+    return order[(math.floor(os.clock() / span) % #order) + 1]
+end
+
+local GAIN_KEY = {Strength = "strengthGain", Agility = "agilityGain", Durability = "durabilityGain"}
+
+local function bestTreadmill()
+    local best
+    for _, t in ipairs(treadmillsFolder:GetChildren()) do
+        local gain = t:FindFirstChild("agilityAmount")
+        local part = t:FindFirstChild("treadmillPart")
+        if gain and part and machineSelected(t) and sourceAreaAllowed(t)
+            and not blacklisted(t) and meetsRequirements(t) then
+            if not best or gain.Value > best.gain then
+                best = {model = t, part = part, gain = gain.Value}
+            end
+        end
+    end
+    return best
+end
+
+local function bestRock()
+    local best
+    for _, m in ipairs(machinesFolder:GetChildren()) do
+        local rock = m:FindFirstChild("Rock")
+        local gain = m:FindFirstChild("durabilityGain")
+        local need = m:FindFirstChild("neededDurability")
+        if rock and gain and machineSelected(m) and sourceAreaAllowed(m)
+            and not blacklisted(m) and Durability.Value >= (need and need.Value or 0) then
+            if not best or gain.Value > best.gain then
+                best = {model = m, rock = rock, gain = gain.Value, estimate = gain.Value / 1.4}
+            end
+        end
+    end
+    return best
+end
+
+local function farmTreadmill(token, mode)
+    local entry = bestTreadmill()
+    if not entry then return false end
+    Runtime.ActiveSourceKind = "outside"
+    leaveMachine()
+    local part = entry.part
+    Runtime.Target = entry.model.Name .. " treadmill (+" .. entry.gain .. ")"
+    Runtime.Status = "Running on treadmill"
+    local nextScan = os.clock() + 15
+    while farming(token) and resolveMode() == mode do
+        if not alive() then return true end
+        Runtime.Heartbeat = os.clock()
+        anchorAt(part.CFrame * CFrame.new(0, part.Size.Y / 2 + hum.HipHeight + hrp.Size.Y / 2 + 0.4, 0))
+        if os.clock() > nextScan then
+            nextScan = os.clock() + 15
+            local better = bestTreadmill()
+            if better and better.model ~= entry.model and better.gain > entry.gain then return true end
+        end
+        task.wait(0.1)
+    end
+    return true
+end
+
+local function farmRock(token, mode)
+    local entry = bestRock()
+    if not entry then return false end
+    Runtime.ActiveSourceKind = "outside"
+    leaveMachine()
+    local rock = entry.rock
+    local reach = math.max(rock.Size.X, rock.Size.Z) / 2 - 4
+    local stand = CFrame.new(rock.Position - Vector3.new(0, 0, reach), rock.Position)
+    equipTool("Punch")
+    Runtime.Target = entry.model.Name .. " (+" .. entry.gain .. " per punch)"
+    Runtime.Status = "Punching"
+    local flip = false
+    while farming(token) and resolveMode() == mode do
+        if not alive() then return true end
+        Runtime.Heartbeat = os.clock()
+        anchorAt(stand)
+        flip = not flip
+        muscleEvent:FireServer("punch", flip and "rightHand" or "leftHand")
+        Runtime.Reps = Runtime.Reps + 1
+        task.wait(0.12)
+    end
+    return true
+end
+
+local function farmStat(token, mode)
+    if not farming(token) then return true end
+    local gainKey = GAIN_KEY[mode]
+    local source = pickSource(gainKey, token)
+    if not farming(token) then return true end
+
+    if mode == "Agility" then
+        local treadmill = bestTreadmill()
+        local treadRate = treadmill and (treadmill.gain / 3.3) or 0
+        local sourceRate = source and (Runtime.Rates[source.key] or source.estimate) or 0
+        if treadmill and treadRate > sourceRate and State.FarmMethod ~= "Tools" then
+            return farmTreadmill(token, mode)
+        end
+    end
+
+    if mode == "Durability" and State.FarmMethod == "Machines"
+        and State.SelectedMachine ~= "Auto (Best)" then
+        return farmRock(token, mode)
+    end
+
+    if not source then
+        Runtime.ActiveSourceKind = nil
+        if mode == "Durability" and farmRock(token, mode) then return true end
+        Runtime.Status = mode == "Strength" and State.FarmMethod == "Tools"
+            and "Normal dumbbell (Weight) missing or unusable" or "No usable source for " .. mode
+        Runtime.Target = "none"
+        task.wait(2)
+        return true
+    end
+
+    if not farming(token) then return true end
+    Runtime.ActiveSourceKind = source.kind == "machine" and "outside" or "tool"
+    if not engage(source) then
+        if Runtime.LastEngageReason == "occupied" then
+            Runtime.Status = "Machine occupied; trying another: " .. source.label
+        elseif Runtime.LastEngageReason == "isKingMachine" then
+            Runtime.Status = "King machine rejected; retrying shortly"
+        else
+            Runtime.Status = "Could not start yet; retrying: " .. source.label
+        end
+        Runtime.Target = source.label
+        task.wait(0.15)
+        return true
+    end
+
+    local rate = Runtime.Rates[source.key]
+    Runtime.Target = source.label .. (rate and (" ~ " .. string.format("%.0f", rate) .. "/s") or "")
+    Runtime.Status = (source.kind == "machine") and "Lifting" or "Exercising"
+
+    local chore = os.clock() + 90
+    local toolArea = source.kind == "tool" and selectedToolArea() or nil
+    while farming(token) and resolveMode() == mode do
+        if not alive() then return true end
+        if not sourceHealthy(source) then return true end
+        if toolArea and not insideRecordedArea(toolArea) then
+            Runtime.Status = "Returning to " .. toolArea.id
+            return true
+        end
+        Runtime.Heartbeat = os.clock()
+        repOnce(source)
+        if requestAutoRebirth() then
+            return true
+        end
+        if os.clock() > chore then return true end
+        task.wait(State.RepDelay)
+    end
+    return true
+end
+
+local function insideKingsGym()
+    return alive() and Runtime.KingGymAnchor ~= nil
+        and (hrp.Position - Runtime.KingGymAnchor.Position).Magnitude <= 1000
+end
+
+local function farmIntentionallyOutsideKingGym()
+    local toolArea = selectedToolArea()
+    local toolFarmOutside = (State.FarmMethod == "Tools" or Runtime.ActiveSourceKind == "tool")
+        and toolArea ~= nil and toolArea.id ~= "Muscle King Gym"
+    return Runtime.RebirthBusy or Runtime.PetFuseBusy or Runtime.BossBusy or Runtime.AreaTravelBusy or (State.FarmMode ~= "Off"
+        and (State.FarmMethod == "Machines" or Runtime.ActiveSourceKind == "outside" or toolFarmOutside)
+    )
+end
+
+teleportToKingsGym = function()
+    if not alive() then return false end
+    if insideKingsGym() then return true end
+    Runtime.CurrentArea = nil
+    return travelToArea(AREA_BY_ID["Muscle King Gym"], true)
+end
+
+local function startFarm()
+    if Runtime.BossBusy then return end
+    Runtime.FarmToken = Runtime.FarmToken + 1
+    Runtime.ActiveSourceKind = nil
+    local token = Runtime.FarmToken
+    Runtime.Heartbeat = os.clock()
+    spawnTask(function()
+        local nextBoost, nextUlt = 0, 0
+        while farming(token) do
+            elevate()
+            Runtime.Heartbeat = os.clock()
+            if State.AutoBoosts and os.clock() > nextBoost then
+                nextBoost = os.clock() + 45
+                pcall(useBoosts, false)
+            end
+            if State.AutoUltimates and os.clock() > nextUlt then
+                nextUlt = os.clock() + 60
+                pcall(upgradeUltimates)
+            end
+            local mode = resolveMode()
+            if not alive() then
+                Runtime.Status = "Waiting for character"
+                task.wait(1)
+            elseif GAIN_KEY[mode] then
+                farmStat(token, mode)
+            else
+                task.wait(0.5)
+            end
+            task.wait(0.05)
+        end
+        Runtime.Exited = token
+        if token == Runtime.FarmToken then
+            Runtime.Status = "Idle"
+            Runtime.Target = "none"
+            Runtime.ActiveSourceKind = nil
+            pcall(leaveMachine)
+        end
+    end)
+end
+
+restartFarm = startFarm
+
+local function stopFarm(reason)
+    local old = Runtime.FarmToken
+    State.FarmMode = "Off"
+    Runtime.FarmToken = old + 1
+    Runtime.Target = "none"
+    Runtime.Status = "Stopping"
+    Runtime.ActiveSourceKind = nil
+    spawnTask(function()
+        local t = os.clock()
+        while Runtime.Exited ~= old and os.clock() - t < 6 do task.wait(0.1) end
+        leaveMachine()
+        local t2 = os.clock()
+        while isMounted() and os.clock() - t2 < 3 do
+            leaveMachine()
+            task.wait(0.2)
+        end
+        if State.FarmMode == "Off" then
+            Runtime.Status = reason or "Idle"
+            Runtime.Target = "none"
+        end
+    end)
+end
+
+local Boss = {CollectionService = game:GetService("CollectionService")}
+
+function Boss.arena()
+    local events = workspace:FindFirstChild("Events")
+    return events and events:FindFirstChild("BossArena")
+end
+
+function Boss.findActive()
+    if workspace:GetAttribute("BossActive") == false then return nil end
+    local arena = Boss.arena()
+    for _, boss in ipairs(Boss.CollectionService:GetTagged("BossEventBoss")) do
+        local health = boss:GetAttribute("Health")
+        if boss:IsA("Model") and boss:IsDescendantOf(workspace) and type(health) == "number" and health > 0 then
+            return boss
+        end
+    end
+    if arena then
+        for _, boss in ipairs(arena:GetChildren()) do
+            local health = boss:GetAttribute("Health")
+            if boss:IsA("Model") and type(health) == "number" and health > 0 then return boss end
+        end
+    end
+    return nil
+end
+
+function Boss.spawn(arena)
+    for _, part in ipairs(Boss.CollectionService:GetTagged("BossArenaSpawn")) do
+        if part:IsA("BasePart") and part:IsDescendantOf(arena) then return part end
+    end
+    local fallback = arena and arena:FindFirstChild("BossSpawn", true)
+    return fallback and fallback:IsA("BasePart") and fallback or nil
+end
+
+function Boss.standHeight()
+    local hipHeight = hum and hum.Parent and hum.HipHeight or 2
+    local halfRoot = hrp and hrp.Parent and hrp.Size.Y / 2 or 1
+    return math.max(hipHeight + halfRoot, 3)
+end
+
+function Boss.dodgeCFrame(arena, attackCFrame)
+    local spawn = Boss.spawn(arena)
+    local center = spawn and spawn.Position or arena:GetPivot().Position
+    for _, base in ipairs(Boss.CollectionService:GetTagged("BossArenaBase")) do
+        if base:IsA("Model") and base:IsDescendantOf(arena) then
+            center = base:GetPivot().Position
+            break
+        end
+    end
+    local attackPosition = attackCFrame.Position
+    local away = Vector3.new(center.X - attackPosition.X, 0, center.Z - attackPosition.Z)
+    if away.Magnitude < 1 then away = Vector3.new(1, 0, 0) end
+    -- The arena accepts players within 300 studs of its center. A 235-stud
+    -- radius stays inside while clearing the largest 187.5-stud boss attack.
+    local floorY = spawn and spawn.Position.Y + Boss.standHeight() + 2 or center.Y + Boss.standHeight()
+    local safePosition = Vector3.new(center.X, floorY, center.Z) + away.Unit * 235
+    return CFrame.lookAt(safePosition, Vector3.new(attackPosition.X, floorY, attackPosition.Z))
+end
+
+function Boss.footCFrame(boss, arena, hitbox)
+    -- Boss avatars are a single animated MeshPart named Boss, so derive the
+    -- foot from that mesh's live local bounds instead of the oversized hitbox.
+    local body = boss:FindFirstChild("Boss")
+    if body and body:IsA("BasePart") then
+        local foot = body.CFrame:PointToWorldSpace(Vector3.new(-body.Size.X * 0.22, -body.Size.Y / 2 + 8, 0))
+        local rootPosition = foot + Vector3.new(0, Boss.standHeight(), 0)
+        return CFrame.lookAt(rootPosition, Vector3.new(body.Position.X, rootPosition.Y, body.Position.Z))
+    end
+    local spawn = Boss.spawn(arena)
+    local floorY = spawn and spawn.Position.Y + Boss.standHeight() + 2 or arena:GetPivot().Position.Y + Boss.standHeight()
+    local fallback = Vector3.new(hitbox.Position.X, floorY, hitbox.Position.Z)
+    return CFrame.lookAt(fallback, fallback + Vector3.new(0, 0, -1))
+end
+
+function Boss.enter(arena)
+    if not alive() then return false end
+    if char:GetAttribute("InBossArena") == true then return true end
+    local spawn = Boss.spawn(arena)
+    if not spawn then return false end
+    pcall(function() leaveMachine() end)
+    if not alive() then return false end
+    char:PivotTo(spawn.CFrame * CFrame.new(0, Boss.standHeight() + 2, 0))
+    hrp.AssemblyLinearVelocity = Vector3.zero
+    hrp.AssemblyAngularVelocity = Vector3.zero
+    local deadline = os.clock() + 2
+    while alive() and Enchant.bossWanted() and char:GetAttribute("InBossArena") ~= true and os.clock() < deadline do
+        beat()
+        task.wait(0.05)
+    end
+    return alive() and char:GetAttribute("InBossArena") == true
+end
+
+function Boss.contribution(boss)
+    local damageValues = boss and boss:FindFirstChild("damageValues")
+    local value = damageValues and damageValues:FindFirstChild(LocalPlayer.Name)
+    return value and tonumber(value.Value) or 0
+end
+
+function Boss.kill(boss)
+    if Runtime.BossBusy or not boss or not boss.Parent then return false end
+    Runtime.BossBusy = true
+    Runtime.BossToken = Runtime.BossToken + 1
+    local token = Runtime.BossToken
+    local savedCFrame = alive() and hrp.CFrame or nil
+    local oldFarmToken = Runtime.FarmToken
+    Runtime.FarmToken = oldFarmToken + 1
+    Runtime.ActiveSourceKind = "outside"
+    Runtime.Status = "Pausing farm for boss"
+    Runtime.Target = boss.Name
+
+    local exitDeadline = os.clock() + 2
+    while Runtime.Exited ~= oldFarmToken and os.clock() < exitDeadline do task.wait(0.05) end
+    if alive() and isMounted() then pcall(leaveMachine) end
+
+    local startingDamage = Boss.contribution(boss)
+    local countedKill = false
+    local nextAttack = 0
+    local nextEquip = 0
+    local nextTrack = 0
+    local engageReadyAt = 0
+    while running() and Enchant.bossWanted() and Runtime.BossToken == token and boss.Parent do
+        local health = tonumber(boss:GetAttribute("Health")) or 0
+        if health <= 0 then
+            countedKill = true
+            break
+        end
+        if not alive() then
+            Runtime.BossStatus = "Respawning for boss"
+            Runtime.Status = Runtime.BossStatus
+            task.wait(0.2)
+        else
+            local arena = Boss.arena()
+            if not arena or not Boss.enter(arena) then
+                Runtime.BossStatus = "Waiting to enter boss arena"
+                Runtime.Status = Runtime.BossStatus
+                task.wait(0.25)
+            elseif boss:GetAttribute("BossEmerging") == true then
+                Runtime.BossStatus = "Boss is emerging"
+                Runtime.Status = Runtime.BossStatus
+                task.wait(0.1)
+            else
+                local hitbox = boss:FindFirstChild("BossDamageHitbox")
+                local punch = findTool("Punch")
+                if not hitbox or not hitbox:IsA("BasePart") then
+                    Runtime.BossStatus = "Waiting for boss hitbox"
+                    Runtime.Status = Runtime.BossStatus
+                    task.wait(0.1)
+                elseif not punch then
+                    Runtime.BossStatus = "Punch tool is missing"
+                    Runtime.Status = Runtime.BossStatus
+                    task.wait(1)
+                else
+                    if punch.Parent ~= char and os.clock() >= nextEquip then
+                        nextEquip = os.clock() + 0.5
+                        pcall(function() hum:EquipTool(punch) end)
+                    end
+                    -- Boss hits are server-validated physical overlaps. Keep the
+                    -- character unanchored and inside the moving damage hitbox;
+                    -- anchoring makes Punch requests arrive but deal no damage.
+                    pcall(function() hrp.Anchored = false end)
+                    local impactTime = tonumber(boss:GetAttribute("BossAttackImpactTime"))
+                    local attackCFrame = boss:GetAttribute("BossAttackCFrame")
+                    local untilImpact = impactTime and (impactTime - workspace:GetServerTimeNow()) or math.huge
+                    local dodging = typeof(attackCFrame) == "CFrame" and untilImpact <= 1.1 and untilImpact >= -0.35
+                    if dodging then
+                        -- The server publishes the attack location and exact impact
+                        -- time. Move across the arena only for that short window.
+                        char:PivotTo(Boss.dodgeCFrame(arena, attackCFrame))
+                        nextTrack = 0
+                        engageReadyAt = os.clock() + 0.25
+                        nextAttack = math.max(nextAttack, os.clock() + 0.1)
+                        Runtime.BossStatus = "Dodging " .. tostring(boss:GetAttribute("BossAttackKind") or "boss attack")
+                        Runtime.Status = Runtime.BossStatus
+                    else
+                        -- Rewriting CFrame and punching in the same frame makes the
+                        -- server validate the old position. Hold each tracked
+                        -- position briefly so several attacks land before updating.
+                        if os.clock() >= nextTrack then
+                            char:PivotTo(Boss.footCFrame(boss, arena, hitbox))
+                            -- Follow the animated foot again immediately after
+                            -- each server-validated punch cycle.
+                            nextTrack = os.clock() + 0.35
+                            engageReadyAt = os.clock() + 0.25
+                        end
+                    end
+                    hrp.AssemblyLinearVelocity = Vector3.zero
+                    hrp.AssemblyAngularVelocity = Vector3.zero
+                    if not dodging and punch.Parent == char and os.clock() >= nextAttack and os.clock() >= engageReadyAt then
+                        local attackTime = punch:FindFirstChild("attackTime")
+                        nextAttack = os.clock() + math.max(tonumber(attackTime and attackTime.Value) or 0.35, 0.31)
+                        pcall(function() punch:Activate() end)
+                        Runtime.Reps = Runtime.Reps + 1
+                    end
+                    Runtime.BossDamage = math.max(Boss.contribution(boss) - startingDamage, 0)
+                    if not dodging then
+                        Runtime.BossStatus = ("Fighting %s | HP %s/%s | Damage %s"):format(
+                            workspace:GetAttribute("BossDisplayName") or boss.Name,
+                            short(health), short(tonumber(boss:GetAttribute("MaxHealth")) or health), short(Runtime.BossDamage))
+                        Runtime.Status = Runtime.BossStatus
+                    end
+                    Runtime.Target = boss.Name
+                    beat()
+                    task.wait(0.03)
+                end
+            end
+        end
+    end
+
+    Runtime.BossDamage = math.max(Boss.contribution(boss) - startingDamage, 0)
+    if countedKill then
+        Runtime.BossKills = Runtime.BossKills + 1
+        Runtime.BossStatus = "Boss defeated"
+        notify("Boss", "Boss defeated; returning to farm", "success", 5)
+    elseif not Enchant.bossWanted() then
+        Runtime.BossStatus = "Auto boss stopped"
+    else
+        Runtime.BossStatus = "Boss ended"
+    end
+    if alive() then
+        pcall(function() hum:UnequipTools() end)
+        if savedCFrame then
+            char:PivotTo(savedCFrame)
+            hrp.AssemblyLinearVelocity = Vector3.zero
+            hrp.AssemblyAngularVelocity = Vector3.zero
+        end
+    end
+    Runtime.BossBusy = false
+    Runtime.ActiveSourceKind = nil
+    if State.FarmMode ~= "Off" then
+        startFarm()
+    elseif State.AlwaysKingsGym and not insideKingsGym() then
+        spawnTask(teleportToKingsGym)
+    else
+        Runtime.Status = Runtime.BossStatus
+        Runtime.Target = "none"
+    end
+    return countedKill
+end
+
+spawnTask(function()
+    while running() do
+        elevate()
+        if Enchant.bossWanted() and not Runtime.BossBusy then
+            local boss = Boss.findActive()
+            if boss then
+                local ok, err = pcall(Boss.kill, boss)
+                if not ok then
+                    Runtime.BossBusy = false
+                    Runtime.BossStatus = "Boss error: " .. tostring(err)
+                    Runtime.Status = Runtime.BossStatus
+                end
+            else
+                Runtime.BossStatus = "Waiting for boss"
+            end
+        end
+        task.wait(Runtime.BossBusy and 0.1 or 0.5)
+    end
+end)
+
+spawnTask(function()
+    while running() do
+        elevate()
+        if State.FarmMode ~= "Off" and os.clock() - (Runtime.Heartbeat or 0) > 25 then
+            Runtime.Status = "Watchdog restart"
+            startFarm()
+        end
+        task.wait(5)
+    end
+end)
+
+local function claimChests()
+    for _, name in ipairs(CHEST_NAMES) do
+        if invoke(Remotes.Chest, name) == true then
+            Runtime.Claimed = Runtime.Claimed + 1
+            notify("Chest", name .. " claimed", "success")
+        end
+        task.wait(0.25)
+    end
+end
+
+local function claimGroup()
+    if invoke(Remotes.Group, "groupRewards") == true then
+        Runtime.Claimed = Runtime.Claimed + 1
+        notify("Group", "Group reward claimed", "success")
+    end
+end
+
+local function claimGifts()
+    for n = 1, 8 do
+        if invoke(Remotes.Gift, "claimGift", n) == true then
+            Runtime.Claimed = Runtime.Claimed + 1
+            notify("Free gift", "Gift " .. n .. " claimed", "success")
+        end
+        task.wait(0.25)
+    end
+end
+
+local function spinWheel()
+    local spins = dataIndex("freeWheelSpins")
+    if type(spins) ~= "number" then return end
+    while spins > 0 do
+        local res = invoke(Remotes.Wheel, "openFortuneWheel", fortuneWheel)
+        if type(res) ~= "table" then break end
+        Runtime.Claimed = Runtime.Claimed + 1
+        notify("Fortune wheel", tostring(res.name) .. " (" .. tostring(res.rarity) .. ")", "success")
+        spins = spins - 1
+        task.wait(1)
+    end
+end
+
+local function collectQuests()
+    local root = LocalPlayer:FindFirstChild("Quests")
+    if not root then return end
+
+    for _, quest in ipairs(root:GetDescendants()) do
+        if quest:IsA("Folder") and quest:FindFirstChild("requirements") then
+            if gf("checkForCompleteQuest", quest) == true then
+                fire(Remotes.Quests, "collectQuest", quest)
+                Runtime.Claimed = Runtime.Claimed + 1
+                notify("Quest", quest.Name .. " collected", "success")
+                task.wait(0.4)
+            end
+        end
+    end
+end
+
+local questAcceptCooldown = {}
+
+local function nextNpcQuest(questLine)
+    local root = LocalPlayer:FindFirstChild("Quests")
+    local story = root and root:FindFirstChild("Story Quests")
+    local completed = root and root:FindFirstChild("completedQuests")
+    local catalogQuests = questLine and questLine:FindFirstChild("Quests")
+    if not root or not story or not completed or not catalogQuests then return nil end
+
+    -- An NPC only gives another story quest after its current one is collected.
+    if story:FindFirstChild(questLine.Name) then return nil end
+
+    local finished = completed:FindFirstChild(questLine.Name)
+    local numbers = {}
+    for _, quest in ipairs(catalogQuests:GetChildren()) do
+        local number = tonumber(quest.Name)
+        if number then table.insert(numbers, number) end
+    end
+    table.sort(numbers)
+
+    if not finished then return catalogQuests:FindFirstChild("1") end
+    for _, number in ipairs(numbers) do
+        local name = tostring(number)
+        if not finished:FindFirstChild(name) then
+            return catalogQuests:FindFirstChild(name)
+        end
+    end
+
+    -- Industrial Gains unlocks one rotating quest every 24 hours.
+    if questLine.Name == "Industrial Gains" then
+        local industrial = root:FindFirstChild("Industrial Daily")
+        if industrial and #industrial:GetChildren() > 0 then return nil end
+        local lastDaily = dataIndex("quests", "industrialDailyQuestTime")
+        if type(lastDaily) == "number" and os.time() - lastDaily < 86400 then return nil end
+        local daily = questCatalog:FindFirstChild("Industrial Daily")
+        local today = daily and daily:FindFirstChild(os.date("!%A"))
+        return today and today:GetChildren()[1] or nil
+    end
+    return nil
+end
+
+local function acceptNpcQuests()
+    for _, npc in ipairs(questsNpcs:GetChildren()) do
+        local link = npc:FindFirstChild("questLink")
+        local questLine = link and link:IsA("ObjectValue") and link.Value or nil
+        local required = questLine and questLine:FindFirstChild("Rebirths")
+        if questLine and (not required or required.Value <= Rebirths.Value) then
+            local quest = nextNpcQuest(questLine)
+            local lastRequest = quest and questAcceptCooldown[quest] or 0
+            if quest and os.clock() - lastRequest >= 8 then
+                questAcceptCooldown[quest] = os.clock()
+                local action = quest.Parent and quest.Parent.Parent and quest.Parent.Parent.Name == "Industrial Daily"
+                    and "createNewIndustrialDaily" or "createNewStoryQuest"
+                fire(Remotes.Quests, action, quest)
+                notify("Quest", npc.Name .. " quest accepted", "success")
+                task.wait(0.4)
+            end
+        end
+    end
+end
+
+local function updateNpcQuests()
+    collectQuests()
+    task.wait(0.6)
+    acceptNpcQuests()
+end
+
+local function crystalCost(name)
+    local entry = crystalPrices:FindFirstChild(name)
+    if not entry then return nil end
+    local price = entry:FindFirstChild("price")
+    local kind = entry:FindFirstChild("priceType")
+    return price and price.Value or 0, kind and kind.Value or "Gems"
+end
+
+local function currencyValue(kind)
+    if kind == "Tokens" then return Tokens.Value end
+    if kind == "OverchargedShards" then return OverchargedShards.Value end
+    if kind == "Gems" then return Gems.Value end
+    return nil
+end
+
+local function hatchOnce(name)
+    local price, kind = crystalCost(name)
+    if not price then return false, "unknown crystal" end
+    local balance = currencyValue(kind)
+    if balance == nil then return false, "unknown currency " .. tostring(kind) end
+    if balance - price < State.KeepCurrency then return false, "saving " .. kind end
+    local pet, rarity = invoke(Remotes.Crystal, "openCrystal", name)
+    if type(pet) == "string" then
+        Runtime.Hatched = Runtime.Hatched + 1
+        return true, pet .. " (" .. tostring(rarity) .. ")"
+    end
+    return false, "denied"
+end
+
+local function petPerkStat(pet, name)
+    local perks = pet:FindFirstChild("perksFolder")
+    local v = perks and perks:FindFirstChild(name)
+    if v then return v.Value end
+    local direct = pet:FindFirstChild(name)
+    return direct and direct.Value or 0
+end
+
+local function allPets()
+    local list = {}
+    local folder = LocalPlayer:FindFirstChild("petsFolder")
+    if not folder then return list end
+    local weights = PET_PRIORITY[State.PetPriority] or PET_PRIORITY["Farm speed"]
+    local statKey = "strength"
+    if State.FarmMode == "Agility" then statKey = "agility"
+    elseif State.FarmMode == "Durability" then statKey = "durability" end
+    for _, rarityFolder in ipairs(folder:GetChildren()) do
+        for _, pet in ipairs(rarityFolder:GetChildren()) do
+            local levelValue = pet:FindFirstChild("level")
+            table.insert(list, {
+                pet = pet,
+                rarity = rarityFolder.Name,
+                perk = weights[pet.Name] or 0,
+                keep = PERK_PETS[pet.Name] ~= nil,
+                rank = RARITY_ORDER[rarityFolder.Name] or 0,
+                power = petPerkStat(pet, statKey),
+                level = levelValue and levelValue.Value or 1,
+            })
+        end
+    end
+    table.sort(list, function(a, b)
+        if a.perk ~= b.perk then return a.perk > b.perk end
+        if a.power ~= b.power then return a.power > b.power end
+        if a.rank ~= b.rank then return a.rank > b.rank end
+        return a.level > b.level
+    end)
+    return list
+end
+
+local function inventoryPetNames()
+    local names, seen = {}, {}
+    local folder = LocalPlayer:FindFirstChild("petsFolder")
+    if not folder then return names end
+    for _, rarityFolder in ipairs(folder:GetChildren()) do
+        for _, pet in ipairs(rarityFolder:GetChildren()) do
+            if not seen[pet.Name] then
+                seen[pet.Name] = true
+                names[#names + 1] = pet.Name
+            end
+        end
+    end
+    table.sort(names)
+    return names
+end
+
+local function selectedName(selection, name)
+    if type(selection) ~= "table" then return false end
+    if selection[name] == true then return true end
+    for _, value in pairs(selection) do
+        if value == name then return true end
+    end
+    return false
+end
+
+function Enchant.Shop.getState()
+    if not Remotes.OverchargedShop or not Remotes.OverchargedShop:IsA("RemoteFunction") then
+        Runtime.ShopStatus = "Shop remote is unavailable"
+        return nil
+    end
+    local result = invoke(Remotes.OverchargedShop, "GetState")
+    if type(result) == "table" and result.Ok ~= false and type(result.Offers) == "table" then
+        return result
+    end
+    Runtime.ShopStatus = "Could not read the shop"
+    return nil
+end
+
+function Enchant.Shop.options(shopState)
+    local items, seen = {}, {}
+    for _, offer in ipairs(shopState and shopState.Offers or {}) do
+        local name = type(offer) == "table" and offer.ItemName or nil
+        if type(name) == "string" and name ~= "" and not seen[name] then
+            seen[name] = true
+            items[#items + 1] = name
+        end
+    end
+    table.sort(items)
+    local options = {Enchant.Shop.AllItems}
+    for _, name in ipairs(items) do options[#options + 1] = name end
+    return options
+end
+
+function Enchant.Shop.syncOptions(shopState)
+    local options = Enchant.Shop.options(shopState)
+    local valid = {}
+    for _, name in ipairs(options) do
+        if selectedName(State.OverchargedShopItems, name) then valid[name] = true end
+    end
+    State.OverchargedShopItems = valid
+    Runtime.OverchargedShopOptions = options
+    local signature = table.concat(options, "\0")
+    if Runtime.OverchargedShopDropdown and signature ~= Runtime.OverchargedShopOptionsSignature then
+        Runtime.OverchargedShopOptionsSignature = signature
+        Runtime.OverchargedShopUpdating = true
+        pcall(Runtime.OverchargedShopDropdown.UpdateOptions, options, true)
+        pcall(Runtime.OverchargedShopDropdown.SetValue, valid)
+        Runtime.OverchargedShopUpdating = false
+    end
+    return options
+end
+
+function Enchant.Shop.buyPass()
+    local shopState = Enchant.Shop.getState()
+    if not shopState then return false end
+    Enchant.Shop.syncOptions(shopState)
+
+    local buyAll = selectedName(State.OverchargedShopItems, Enchant.Shop.AllItems)
+    local selected, inStock, affordable = false, false, false
+    local lastReason = nil
+    for _, offer in ipairs(shopState.Offers) do
+        local name = type(offer) == "table" and offer.ItemName or nil
+        if type(name) == "string" and (buyAll or selectedName(State.OverchargedShopItems, name)) then
+            selected = true
+            local remaining = tonumber(offer.Remaining) or 0
+            local price = tonumber(offer.ShardPrice) or math.huge
+            if remaining > 0 then
+                inStock = true
+                if OverchargedShards.Value >= price then
+                    affordable = true
+                    local key = tostring(offer.Key or offer.SlotIndex or name)
+                    if os.clock() >= (Runtime.ShopFailures[key] or 0) then
+                        local result = invoke(Remotes.OverchargedShop, "Purchase", {
+                            SlotIndex = offer.SlotIndex,
+                            Key = offer.Key,
+                        })
+                        if type(result) == "table" and result.Ok == true then
+                            local quantity = tonumber(offer.Quantity) or 1
+                            Runtime.ShopBought = Runtime.ShopBought + quantity
+                            Runtime.ShopStatus = ("Bought %dx %s"):format(quantity, name)
+                            Runtime.ShopFailures[key] = nil
+                            return true
+                        end
+                        lastReason = type(result) == "table" and tostring(result.Reason or "denied") or "denied"
+                        Runtime.ShopFailures[key] = os.clock() + (lastReason == "inventoryFull" and 30 or 5)
+                    end
+                end
+            end
+        end
+    end
+
+    if not selected then
+        Runtime.ShopStatus = "Select at least one shop item"
+    elseif not inStock then
+        Runtime.ShopStatus = "Selected items are sold out"
+    elseif not affordable then
+        Runtime.ShopStatus = "Waiting for enough Overcharged Shards"
+    elseif lastReason then
+        Runtime.ShopStatus = "Purchase blocked: " .. lastReason
+    else
+        Runtime.ShopStatus = "Waiting for selected stock"
+    end
+    return false
+end
+
+local function equippedSet()
+    local set, slots = {}, 0
+    local folder = LocalPlayer:FindFirstChild("equippedPets")
+    if not folder then return set, 0 end
+    for _, slot in ipairs(folder:GetChildren()) do
+        slots = slots + 1
+        local ref = slot:FindFirstChild("petReference")
+        if ref and ref.Value then set[ref.Value] = true end
+    end
+    return set, slots
+end
+
+function Enchant.tryEvolve(quest)
+    if Runtime.EnchantEvolveQuest ~= quest then
+        Runtime.EnchantEvolveQuest = quest
+        Runtime.EnchantEvolveSpent = 0
+        Runtime.EnchantEvolveAction = "preparing Basic pets"
+    end
+    if not Enchant.wantsEvolve() or os.clock() < Runtime.EnchantEvolveNextTry then return end
+    Runtime.EnchantEvolveNextTry = os.clock() + 1
+
+    local blue = sharedFolder.catalogs.crystalChances:FindFirstChild("Blue Crystal")
+    local pets = LocalPlayer:FindFirstChild("petsFolder")
+    if not blue or not pets then
+        Runtime.EnchantEvolveAction = "Blue Crystal or pet inventory missing"
+        return
+    end
+    local allowed = {}
+    for _, entry in ipairs(blue:GetChildren()) do
+        if entry:GetAttribute("ItemKind") == "Pet" and entry:GetAttribute("Rarity") == "Basic" then
+            local name = entry:GetAttribute("ItemName")
+            if type(name) == "string" and not PERK_PETS[name] then allowed[name] = true end
+        end
+    end
+
+    local equipped = equippedSet()
+    local counts, protected = {}, {}
+    local basic = pets:FindFirstChild("Basic")
+    if basic then
+        for _, pet in ipairs(basic:GetChildren()) do
+            if pet:IsA("StringValue") and allowed[pet.Name] and not pet:FindFirstChild("evolved") then
+                counts[pet.Name] = (counts[pet.Name] or 0) + 1
+                if equipped[pet] or pet:GetAttribute("Locked") == true
+                    or pet:GetAttribute("TradeLocked") == true or pet:FindFirstChild("unsellable") then
+                    protected[pet.Name] = true
+                end
+            end
+        end
+    end
+    local readyName, readyCount
+    for name, count in pairs(counts) do
+        if count >= 5 and not protected[name] and (not readyCount or count > readyCount) then
+            readyName, readyCount = name, count
+        end
+    end
+    if readyName then
+        fire(Remotes.PetEvolve, "evolvePet", readyName)
+        Runtime.EnchantEvolveNextTry = os.clock() + 2
+        Runtime.EnchantEvolveAction = "evolving " .. readyName
+        return
+    end
+
+    if Runtime.EnchantEvolveSpent >= Enchant.EvolveSpendLimit then
+        Runtime.EnchantEvolveAction = "300,000 Gem quest cap reached"
+        return
+    end
+    local price, kind = crystalCost("Blue Crystal")
+    if not price or kind ~= "Gems" or Runtime.EnchantEvolveSpent + price > Enchant.EvolveSpendLimit then
+        Runtime.EnchantEvolveAction = "Blue Crystal unavailable or quest cap reached"
+        return
+    end
+    local ok, reason = hatchOnce("Blue Crystal")
+    Runtime.EnchantEvolveNextTry = os.clock() + (ok and 0.5 or 3)
+    if ok then
+        Runtime.EnchantEvolveSpent = Runtime.EnchantEvolveSpent + price
+        Runtime.EnchantEvolveAction = ("hatching Basic pets (%s Gems spent)"):format(short(Runtime.EnchantEvolveSpent))
+    else
+        Runtime.EnchantEvolveAction = "hatch paused: " .. tostring(reason)
+    end
+end
+
+local function equipBestPets()
+    local list = allPets()
+    if #list == 0 then return end
+
+    local rankOf, allowed = {}, {}
+    for i, entry in ipairs(list) do
+        rankOf[entry.pet] = i
+        if gf("checkIfPlayerHasEnoughStatsForPet", LocalPlayer, entry.pet) ~= false then
+            allowed[#allowed + 1] = entry.pet
+        end
+    end
+    if #allowed == 0 then return end
+
+    local equipped, slots = equippedSet()
+    if slots == 0 then return end
+
+    for _, pet in ipairs(allowed) do
+        equipped = equippedSet()
+        local filled = 0
+        for _ in pairs(equipped) do filled = filled + 1 end
+        if filled >= slots then break end
+        if not equipped[pet] then
+            fire(Remotes.EquipPet, "equipPet", pet)
+            task.wait(0.35)
+            if not equippedSet()[pet] then break end
+        end
+    end
+
+    for _ = 1, 12 do
+        equipped = equippedSet()
+        local best
+        for _, pet in ipairs(allowed) do
+            if not equipped[pet] then best = pet break end
+        end
+        if not best then break end
+        local worst, worstRank
+        for pet in pairs(equipped) do
+            local r = rankOf[pet] or math.huge
+            if not worstRank or r > worstRank then worst, worstRank = pet, r end
+        end
+        if not worst or (rankOf[best] or math.huge) >= worstRank then break end
+        fire(Remotes.EquipPet, "unequipPet", worst)
+        task.wait(0.45)
+        fire(Remotes.EquipPet, "equipPet", best)
+        task.wait(0.45)
+        if not equippedSet()[best] then break end
+    end
+end
+
+local function sellJunkPets()
+    local selected = State.SellRarities
+    if type(selected) ~= "table" then return end
+    local any = false
+    for _, v in pairs(selected) do if v then any = true break end end
+    if not any then return end
+    local equipped = equippedSet()
+    for _, entry in ipairs(allPets()) do
+        if selected[entry.rarity] and not entry.keep and not equipped[entry.pet] then
+            fire(Remotes.SellPet, "sellPet", entry.pet)
+            task.wait(0.2)
+        end
+    end
+end
+
+local function deleteSelectedPets()
+    local selected = State.DeletePetNames
+    if type(selected) ~= "table" then return 0 end
+    local equipped = equippedSet()
+    local deleted = 0
+    for _, entry in ipairs(allPets()) do
+        if selectedName(selected, entry.pet.Name)
+            and not entry.keep
+            and not equipped[entry.pet] then
+            fire(Remotes.SellPet, "sellPet", entry.pet)
+            deleted = deleted + 1
+            task.wait(0.2)
+        end
+    end
+    return deleted
+end
+
+local EMPTY_FUSE_SLOTS = {false, false, false, false}
+
+local function fuseGroups(selection)
+    local grouped = {}
+    local folder = LocalPlayer:FindFirstChild("petsFolder")
+    if not folder then return {} end
+    local equipped = equippedSet()
+    for _, rarityFolder in ipairs(folder:GetChildren()) do
+        for _, pet in ipairs(rarityFolder:GetChildren()) do
+            if pet:IsA("StringValue") and selectedName(selection, pet.Name) and not equipped[pet] then
+                local evolved = pet:FindFirstChild("evolved") ~= nil
+                local key = pet.Name .. (evolved and "\1evolved" or "\1normal")
+                local group = grouped[key]
+                if not group then
+                    group = {name = pet.Name, evolved = evolved, pets = {}}
+                    grouped[key] = group
+                end
+                group.pets[#group.pets + 1] = pet
+            end
+        end
+    end
+    local groups = {}
+    for _, group in pairs(grouped) do
+        if #group.pets >= 4 then groups[#groups + 1] = group end
+    end
+    table.sort(groups, function(a, b)
+        if a.name ~= b.name then return a.name < b.name end
+        if a.evolved ~= b.evolved then return not a.evolved end
+        return false
+    end)
+    return groups
+end
+
+local function atPetMachine(callback)
+    local savedMode = State.FarmMode
+    local wasFarming = savedMode ~= "Off"
+    local savedCFrame = alive() and hrp.CFrame or nil
+    Runtime.PetFuseBusy = true
+    if wasFarming then
+        Runtime.FarmToken = Runtime.FarmToken + 1
+        Runtime.ActiveSourceKind = nil
+        pcall(leaveMachine)
+        task.wait(0.2)
+    end
+
+    local ok, result = pcall(function()
+        local machine = workspace:FindFirstChild("PetMachine")
+        local prompt = machine and machine:FindFirstChild("promptPart", true)
+        if not prompt or not prompt:IsA("BasePart") or not alive() then return 0 end
+        local lift = prompt.Size.Y / 2 + hrp.Size.Y / 2 + 2
+        anchorAt(prompt.CFrame * CFrame.new(0, lift, 0))
+        task.wait(0.25)
+        return callback()
+    end)
+
+    if savedCFrame and alive() then
+        anchorAt(savedCFrame)
+        task.wait(0.15)
+    end
+    Runtime.PetFuseBusy = false
+    if wasFarming and State.FarmMode == savedMode then startFarm() end
+    if not ok then return 0 end
+    return result or 0
+end
+
+local function fuseSelectedPets()
+    local selected = State.FusePetNames
+    if type(selected) ~= "table" then return 0 end
+
+    -- The craft machine has one server-side timed slot. Query/claim that slot
+    -- with empty inputs; the four input instances only belong to craftPets.
+    local current = invoke(Remotes.PetCraft, "getFuse", EMPTY_FUSE_SLOTS)
+    if type(current) ~= "table" then
+        Runtime.FuseStatus = "Could not read fuse state"
+        return 0
+    end
+    if current.Reason == "rateLimited" then
+        Runtime.FuseStatus = "Fuse remote cooling down"
+        return 0
+    end
+    if current.Fuse then
+        local remaining = math.max(tonumber(current.Fuse.RemainingTime) or 0, 0)
+        Runtime.FuseRemaining = remaining
+        if remaining > 0 then
+            Runtime.FuseStatus = ("Waiting %dm %02ds for %s"):format(
+                math.floor(remaining / 60), math.floor(remaining % 60),
+                tostring(current.Fuse.PetName or "fuse reward"))
+            return 0
+        end
+        return atPetMachine(function()
+            local claimed = invoke(Remotes.PetCraft, "claimFuse", EMPTY_FUSE_SLOTS)
+            if type(claimed) == "table" and claimed.Ok then
+                Runtime.FuseRemaining = 0
+                Runtime.FuseStatus = "Reward claimed; preparing next selected group"
+                return 1
+            end
+            Runtime.FuseStatus = "Claim waiting: " .. tostring(type(claimed) == "table" and claimed.Reason or "unknown")
+            return 0
+        end)
+    end
+
+    local groups = fuseGroups(selected)
+    local group = groups[1]
+    if not group then
+        Runtime.FuseRemaining = 0
+        Runtime.FuseStatus = "Need 4 matching unequipped copies"
+        return 0
+    end
+    local batch = {group.pets[1], group.pets[2], group.pets[3], group.pets[4]}
+    return atPetMachine(function()
+        local crafted = invoke(Remotes.PetCraft, "craftPets", batch)
+        if type(crafted) == "table" and crafted.Ok then
+            local remaining = crafted.Fuse and math.max(tonumber(crafted.Fuse.RemainingTime) or 0, 0) or 0
+            Runtime.FuseRemaining = remaining
+            Runtime.FuseStatus = ("Started %s%s fuse (%dm %02ds)"):format(
+                group.evolved and "evolved " or "", group.name,
+                math.floor(remaining / 60), math.floor(remaining % 60))
+            Runtime.Evolved = Runtime.Evolved + 1
+            return 1
+        end
+        Runtime.FuseStatus = "Craft failed: " .. tostring(type(crafted) == "table" and crafted.Reason or "unknown")
+        return 0
+    end)
+end
+
+-- Kept for callers of the older session API; this now performs the actual
+-- four-pet fusion flow instead of the unrelated five-copy evolve event.
+local function evolveReadyPets(selection)
+    local previous = State.FusePetNames
+    State.FusePetNames = selection or previous
+    local fused = fuseSelectedPets()
+    State.FusePetNames = previous
+    return fused
+end
+
+spawnTask(function()
+    local nextChest, nextGroup, nextGift, nextWheel, nextQuest = 0, 0, 0, 0, 0
+    while running() do
+        elevate()
+        local now = os.clock()
+        if State.AutoChests and now > nextChest then nextChest = now + 90 pcall(claimChests) end
+        if State.AutoGroup and now > nextGroup then nextGroup = now + 120 pcall(claimGroup) end
+        if State.AutoGifts and now > nextGift then nextGift = now + 60 pcall(claimGifts) end
+        if State.AutoWheel and now > nextWheel then nextWheel = now + 60 pcall(spinWheel) end
+        if State.AutoQuests and now > nextQuest then nextQuest = now + 10 pcall(updateNpcQuests) end
+        task.wait(2)
+    end
+end)
+
+spawnTask(function()
+    local nextRefresh = 0
+    while running() do
+        elevate()
+        if State.AutoBuyOverchargedShop then
+            local bought = Enchant.Shop.buyPass()
+            task.wait(bought and 0.25 or 2)
+        else
+            if os.clock() >= nextRefresh then
+                nextRefresh = os.clock() + 30
+                local shopState = Enchant.Shop.getState()
+                if shopState then
+                    Enchant.Shop.syncOptions(shopState)
+                    Runtime.ShopStatus = "Ready"
+                end
+            end
+            task.wait(1)
+        end
+        if Runtime.OverchargedShopStatusLabel then
+            Runtime.OverchargedShopStatusLabel.SetText(("Shop: %s  |  Bought: %d"):format(
+                Runtime.ShopStatus, Runtime.ShopBought))
+        end
+    end
+end)
+
+spawnTask(function()
+    local nextPets = 0
+    while running() do
+        elevate()
+        if State.AutoHatch and not Runtime.BossBusy and not Enchant.wantsEvolve() then
+            local ok = hatchOnce(State.HatchCrystal)
+            task.wait(ok and State.HatchDelay or 3)
+        else
+            task.wait(1)
+        end
+        if not Runtime.BossBusy and (State.AutoEquipPets or State.AutoSellPets or State.AutoDeletePets or State.AutoFusePets) and os.clock() > nextPets then
+            nextPets = os.clock() + 15
+            if State.AutoSellPets and not Enchant.wantsEvolve() then pcall(sellJunkPets) end
+            if State.AutoDeletePets and not Enchant.wantsEvolve() then pcall(deleteSelectedPets) end
+            if State.AutoFusePets then pcall(fuseSelectedPets) end
+            if State.AutoEquipPets and not Enchant.wantsEvolve() then pcall(equipBestPets) end
+        end
+    end
+end)
+
+spawnTask(function()
+    while running() do
+        elevate()
+        if State.AlwaysKingsGym and not farmIntentionallyOutsideKingGym() and not insideKingsGym() then
+            pcall(teleportToKingsGym)
+        end
+        task.wait(State.AlwaysKingsGym and 0.5 or 1)
+    end
+end)
+
+LocalPlayer.Idled:Connect(function()
+    if not State.AntiAFK then return end
+    pcall(function()
+        VirtualUser:CaptureController()
+        VirtualUser:ClickButton2(Vector2.new())
+    end)
+end)
+
+for _, gui in ipairs(game.CoreGui:GetChildren()) do
+    if gui.Name == "GuiLibraryUI" or gui.Name == "NotificationGui" then
+        pcall(function() gui:Destroy() end)
+    end
+end
+
+if RELOAD_STATE and RELOAD_STATE.onCleanup then
+    RELOAD_STATE.onCleanup(function()
+        State.Running = false
+        State.FarmMode = "Off"
+        State.AutoKillBoss = false
+        Runtime.BossToken = Runtime.BossToken + 1
+        Runtime.FarmToken = Runtime.FarmToken + 1
+        for _, gui in ipairs(game.CoreGui:GetChildren()) do
+            if gui.Name == "GuiLibraryUI" or gui.Name == "NotificationGui" then
+                pcall(function() gui:Destroy() end)
+            end
+        end
+    end)
+end
+
+local Window = GuiLibrary:CreateWindow("Muscle Legends | Enhanced Hub | by dc: cyber_modz", UDim2.new(0, 640, 0, 480))
+
+local FarmTab    = GuiLibrary:CreateTab(Window, "Farm")
+local BoostTab   = GuiLibrary:CreateTab(Window, "Boosts")
+local CollectTab = GuiLibrary:CreateTab(Window, "Collect")
+local PetsTab    = GuiLibrary:CreateTab(Window, "Pets")
+local StatsTab   = GuiLibrary:CreateTab(Window, "Stats")
+local MiscTab    = GuiLibrary:CreateTab(Window, "Misc")
+local DashboardTab = GuiLibrary:CreateTab(Window, "Dashboard")
+local SettingsTab  = GuiLibrary:CreateTab(Window, "Settings")
+local LogsTab      = GuiLibrary:CreateTab(Window, "Logs")
+
+-- Dashboard: indicadores leves, reutilizando os dados ja existentes no Runtime.
+GuiLibrary:CreateSection(DashboardTab, "Session Overview")
+local dashStatus = GuiLibrary:CreateLabel(DashboardTab, "Status: Starting...")
+local dashFarm = GuiLibrary:CreateLabel(DashboardTab, "Farm mode: Off")
+local dashTarget = GuiLibrary:CreateLabel(DashboardTab, "Target: none")
+local dashArea = GuiLibrary:CreateLabel(DashboardTab, "Current area: -")
+local dashTime = GuiLibrary:CreateLabel(DashboardTab, "Session time: 00:00:00")
+local dashTasks = GuiLibrary:CreateLabel(DashboardTab, "Active tasks: 0")
+local dashCounters = GuiLibrary:CreateLabel(DashboardTab, "Reps: 0 | Hatched: 0 | Claims: 0")
+GuiLibrary:CreateLabel(DashboardTab, "The dashboard reads existing session data and does not start extra gameplay actions.")
+
+GuiLibrary:CreateSection(SettingsTab, "Preferences")
+GuiLibrary:CreateToggle(SettingsTab, "Enable Notifications", State.Notify, function(v)
+    State.Notify = v
+    Diagnostics:Add("INFO", "Notifications " .. (v and "enabled" or "disabled"))
+end)
+GuiLibrary:CreateToggle(SettingsTab, "Anti-AFK", State.AntiAFK, function(v)
+    State.AntiAFK = v
+    Diagnostics:Add("INFO", "Anti-AFK " .. (v and "enabled" or "disabled"))
+end)
+GuiLibrary:CreateLabel(SettingsTab, "Interface theme controls depend on the installed GUI library; no unsupported theme API is called.")
+
+GuiLibrary:CreateSection(LogsTab, "Recent Events")
+local logsLabel = GuiLibrary:CreateLabel(LogsTab, "No events yet.")
+local function renderLogs()
+    local lines = {}
+    for i = math.min(#Diagnostics.Items, 18), 1, -1 do
+        local item = Diagnostics.Items[i]
+        lines[#lines + 1] = ("[%s] [%s] %s"):format(item.Time, item.Level, item.Message)
+    end
+    logsLabel.SetText(#lines > 0 and table.concat(lines, "\n") or "No events yet.")
+end
+GuiLibrary:CreateButton(LogsTab, "Refresh Logs", renderLogs)
+GuiLibrary:CreateButton(LogsTab, "Clear Logs", function()
+    table.clear(Diagnostics.Items)
+    renderLogs()
+end)
+
+GuiLibrary:CreateSection(FarmTab, "Farm")
+
+local statusLabel = GuiLibrary:CreateLabel(FarmTab, "Status: Idle")
+local targetLabel = GuiLibrary:CreateLabel(FarmTab, "Target: none")
+local benchLabel  = nil
+
+local areaOptions, defaultAreas = {}, {}
+for _, area in ipairs(AREA_DEFS) do
+    areaOptions[#areaOptions + 1] = area.label
+    if area.id == "Beach" then defaultAreas[#defaultAreas + 1] = area.label end
+end
+if #defaultAreas == 0 and AREA_DEFS[1] then defaultAreas[1] = AREA_DEFS[1].label end
+for _, label in ipairs(defaultAreas) do State.FarmAreas[label] = true end
+
+local machineDropdown
+local refreshMachineDropdown
+local toolDropdown
+local refreshToolDropdown
+local updateSourceControls
+
+local farmAreaDropdown = GuiLibrary:CreateMultiSelect(FarmTab, "Farm Areas To Use", areaOptions, defaultAreas, function(selected)
+    State.FarmAreas = selected or {}
+    Runtime.Rates = {}
+    Runtime.Blacklist = {}
+    Runtime.CurrentArea = nil
+    if refreshMachineDropdown then refreshMachineDropdown() end
+    if refreshToolDropdown then refreshToolDropdown() end
+    if State.FarmMode ~= "Off" then startFarm() end
+end)
+
+local function machineOptionsForMode()
+    local mode = State.FarmMode
+    local keys = {}
+    if mode == "Strength" or mode == "Agility" or mode == "Durability" then
+        keys[GAIN_KEY[mode]] = true
+    else
+        for _, key in pairs(GAIN_KEY) do keys[key] = true end
+    end
+    local options, seen = {"Auto (Best)"}, { ["Auto (Best)"] = true }
+    local function consider(inst, specialKey)
+        local supported = specialKey and keys[specialKey]
+        if not supported then
+            for key in pairs(keys) do
+                if inst:FindFirstChild(key) then supported = true break end
+            end
+        end
+        if supported and sourceAreaAllowed(inst) and not seen[inst.Name] then
+            seen[inst.Name] = true
+            options[#options + 1] = inst.Name
+        end
+    end
+    for _, machine in ipairs(machinesFolder:GetChildren()) do consider(machine) end
+    for _, treadmill in ipairs(treadmillsFolder:GetChildren()) do consider(treadmill, "agilityGain") end
+    table.sort(options, function(a, b)
+        if a == b then return false end
+        if a == "Auto (Best)" then return true end
+        if b == "Auto (Best)" then return false end
+        return a < b
+    end)
+    return options
+end
+
+local function toolOptionsForMode()
+    local mode = State.FarmMode
+    local keys = {}
+    if mode == "Strength" or mode == "Agility" or mode == "Durability" then
+        keys[GAIN_KEY[mode]] = true
+    else
+        for _, key in pairs(GAIN_KEY) do keys[key] = true end
+    end
+    local options, seen = {"Auto (Best)"}, { ["Auto (Best)"] = true }
+    for _, tool in ipairs(inventoryTrainingTools()) do
+        local stats = TOOL_STATS[tool.Name]
+        local supported = false
+        for key in pairs(keys) do
+            local gain = tool:FindFirstChild(key)
+            if (gain and type(gain.Value) == "number") or (stats and stats[key]) then
+                supported = true
+                break
+            end
+        end
+        if supported and not seen[tool.Name] then
+            seen[tool.Name] = true
+            options[#options + 1] = tool.Name
+        end
+    end
+    table.sort(options, function(a, b)
+        if a == b then return false end
+        if a == "Auto (Best)" then return true end
+        if b == "Auto (Best)" then return false end
+        return a < b
+    end)
+    return options
+end
+
+refreshMachineDropdown = function()
+    if machineDropdown and machineDropdown.UpdateOptions then
+        machineDropdown.UpdateOptions(machineOptionsForMode(), true)
+    end
+end
+
+refreshToolDropdown = function()
+    if toolDropdown and toolDropdown.UpdateOptions then
+        toolDropdown.UpdateOptions(toolOptionsForMode(), true)
+    end
+end
+
+local farmModeDropdown = GuiLibrary:CreateDropdown(FarmTab, "Choose Stat To Farm", {"Off", "Strength", "Agility", "Durability", "Rotate"}, function(v)
+    if v == "Off" then
+        stopFarm()
+        notify("Auto Farm", "Stopped", "warning")
+    else
+        State.FarmMode = v
+        if refreshMachineDropdown then refreshMachineDropdown() end
+        if refreshToolDropdown then refreshToolDropdown() end
+        startFarm()
+        notify("Auto Farm", "Mode set to " .. v, "info")
+    end
+    if updateSourceControls then updateSourceControls() end
+end)
+
+local sourceMethodDropdown = GuiLibrary:CreateDropdown(FarmTab, "Farm Method", {"Auto (Fastest)", "Machines", "Tools"}, function(v)
+    State.FarmMethod = v
+    State.StrengthSource = v
+    State.SourcePreference = v
+    Runtime.Rates = {}
+    Runtime.Blacklist = {}
+    if updateSourceControls then updateSourceControls() end
+    if State.FarmMode ~= "Off" then startFarm() end
+end)
+
+machineDropdown = GuiLibrary:CreateDropdown(FarmTab, "Machine To Use", machineOptionsForMode(), function(v)
+    State.SelectedMachine = v
+    Runtime.Rates = {}
+    Runtime.Blacklist = {}
+    if State.FarmMode ~= "Off" then startFarm() end
+end)
+
+toolDropdown = GuiLibrary:CreateDropdown(FarmTab, "Tool To Use", toolOptionsForMode(), function(v)
+    State.SelectedTool = v
+    Runtime.Rates = {}
+    if State.FarmMode ~= "Off" then startFarm() end
+end)
+
+updateSourceControls = function()
+    if machineDropdown and machineDropdown.Frame then
+        machineDropdown.Frame.Visible = State.FarmMethod == "Machines"
+    end
+    if toolDropdown and toolDropdown.Frame then
+        toolDropdown.Frame.Visible = State.FarmMethod == "Tools" and State.FarmMode ~= "Strength"
+    end
+end
+updateSourceControls()
+
+spawnTask(function()
+    local lastSignature = ""
+    while running() do
+        local signature = table.concat(toolOptionsForMode(), "\0")
+        if signature ~= lastSignature then
+            lastSignature = signature
+            refreshToolDropdown()
+        end
+        task.wait(2)
+    end
+end)
+
+local function setFarmMode(mode)
+    if farmModeDropdown and farmModeDropdown.SetValue then
+        pcall(farmModeDropdown.SetValue, mode)
+    elseif mode == "Off" then
+        stopFarm()
+    else
+        State.FarmMode = mode
+        startFarm()
+    end
+end
+
+if State.FarmMode ~= "Off" then setFarmMode("Off") end
+
+GuiLibrary:CreateLabel(FarmTab, "Rotate automatically switches between Strength, Agility, and Durability.")
+GuiLibrary:CreateLabel(FarmTab, "Machine and tool selectors only appear for their matching farm method.")
+GuiLibrary:CreateLabel(FarmTab, "Strength + Tools always uses the normal dumbbell (Weight, hotbar slot 2).")
+
+GuiLibrary:CreateSection(FarmTab, "Boss")
+local bossStatusLabel = GuiLibrary:CreateLabel(FarmTab, "Boss: Waiting for boss")
+GuiLibrary:CreateToggle(FarmTab, "Auto Kill Boss", false, function(v)
+    State.AutoKillBoss = v
+    if not v then
+        Runtime.BossToken = Runtime.BossToken + 1
+        Runtime.BossStatus = "Auto boss stopped"
+    else
+        Runtime.BossStatus = Boss.findActive() and "Boss found" or "Waiting for boss"
+    end
+    notify("Boss", v and "Auto Kill Boss enabled" or "Auto Kill Boss disabled", v and "success" or "warning")
+end)
+
+GuiLibrary:CreateSection(FarmTab, "Automatic Rebirth")
+
+local rebirthLabel = GuiLibrary:CreateLabel(FarmTab, "Next rebirth at: ?")
+
+GuiLibrary:CreateToggle(FarmTab, "Auto Rebirth", false, function(v)
+    State.AutoRebirth = v
+    if v then requestAutoRebirth() end
+end)
+
+GuiLibrary:CreateButton(FarmTab, "Rebirth Now", function()
+    spawnTask(function()
+        local wasFarming = State.FarmMode
+        Runtime.RebirthBusy = true
+        Runtime.FarmToken = Runtime.FarmToken + 1
+        local gained = rebirthChain(50, true)
+        Runtime.RebirthBusy = false
+        notify("Rebirth", gained > 0 and (gained .. " rebirth(s)") or "Denied (not enough strength)",
+            gained > 0 and "success" or "error")
+        if wasFarming ~= "Off" then startFarm() end
+    end)
+end)
+
+GuiLibrary:CreateButton(FarmTab, "Stop Farming / Free Character", function()
+    setFarmMode("Off")
+end)
+
+GuiLibrary:CreateSection(BoostTab, "Consumables")
+
+local boostLabel = GuiLibrary:CreateLabel(BoostTab, "Held: -")
+
+GuiLibrary:CreateLabel(BoostTab, "Automatically uses boost items from your backpack.")
+GuiLibrary:CreateToggle(BoostTab, "Automatically Use Boosts", false, function(v) State.AutoBoosts = v end)
+GuiLibrary:CreateButton(BoostTab, "Use All Boosts Now", function() spawnTask(function() useBoosts(true) end) end)
+
+local ultLabel = nil
+
+GuiLibrary:CreateSection(CollectTab, "Automatic Claims")
+GuiLibrary:CreateLabel(CollectTab, "Turn on the rewards you want collected automatically.")
+
+GuiLibrary:CreateToggle(CollectTab, "Auto Chests (6h timers)", false, function(v) State.AutoChests = v end)
+GuiLibrary:CreateToggle(CollectTab, "Auto Group Rewards", false, function(v) State.AutoGroup = v end)
+GuiLibrary:CreateToggle(CollectTab, "Auto Free Gifts (playtime)", false, function(v) State.AutoGifts = v end)
+GuiLibrary:CreateToggle(CollectTab, "Auto Fortune Wheel (free spins)", false, function(v) State.AutoWheel = v end)
+GuiLibrary:CreateToggle(CollectTab, "Auto Get & Collect NPC Quests", State.AutoQuests, function(v)
+    State.AutoQuests = v
+    if v then spawnTask(updateNpcQuests) end
+end)
+
+GuiLibrary:CreateSection(CollectTab, "Overcharged Shop")
+Runtime.OverchargedShopState = Enchant.Shop.getState()
+Runtime.OverchargedShopOptions = Enchant.Shop.options(Runtime.OverchargedShopState)
+Runtime.OverchargedShopToggle = GuiLibrary:CreateToggle(CollectTab, "Auto Buy Overcharged Shop", State.AutoBuyOverchargedShop, function(v)
+    State.AutoBuyOverchargedShop = v
+    Runtime.ShopStatus = v and "Starting" or "Stopped"
+end)
+Runtime.OverchargedShopUpdating = true
+Runtime.OverchargedShopDropdown = GuiLibrary:CreateMultiSelect(CollectTab, "Overcharged Shop Items", Runtime.OverchargedShopOptions, {}, function(sel)
+    if not Runtime.OverchargedShopUpdating then
+        State.OverchargedShopItems = sel or {}
+    end
+end)
+Runtime.OverchargedShopUpdating = false
+Runtime.OverchargedShopStatusLabel = GuiLibrary:CreateLabel(CollectTab, "Shop: " .. Runtime.ShopStatus .. "  |  Bought: 0")
+if Runtime.OverchargedShopState then Enchant.Shop.syncOptions(Runtime.OverchargedShopState) end
+
+GuiLibrary:CreateSection(CollectTab, "Pet Enchant Quest")
+Runtime.EnchantQuestLabel = GuiLibrary:CreateLabel(CollectTab, "Enchant quest: waiting")
+Runtime.EnchantQuestToggle = GuiLibrary:CreateToggle(CollectTab, "Auto Complete Enchant Quest", State.AutoEnchantQuest, function(v)
+    State.AutoEnchantQuest = v
+    Runtime.EnchantQuestStatus = v and "Checking current quest" or "Stopped"
+    if not v then Runtime.BossToken = Runtime.BossToken + 1 end
+end)
+Runtime.EnchantEvolveToggle = GuiLibrary:CreateToggle(CollectTab, "Use Basic Pets For Evolve Quests", State.EnchantEvolvePets, function(v)
+    State.EnchantEvolvePets = v
+end)
+GuiLibrary:CreateLabel(CollectTab, "Five objectives are automatic. For Evolves, opt in to Blue Crystal hatching and unequipped Basic pet evolution (300,000 Gem cap per quest).")
+
+GuiLibrary:CreateSection(CollectTab, "Manual")
+
+GuiLibrary:CreateButton(CollectTab, "Claim All Chests Now", function() spawnTask(claimChests) end)
+GuiLibrary:CreateButton(CollectTab, "Claim Group Reward Now", function() spawnTask(claimGroup) end)
+GuiLibrary:CreateButton(CollectTab, "Claim Free Gifts Now", function() spawnTask(claimGifts) end)
+GuiLibrary:CreateButton(CollectTab, "Spin Fortune Wheel Now", function() spawnTask(spinWheel) end)
+GuiLibrary:CreateButton(CollectTab, "Get & Collect NPC Quests Now", function() spawnTask(updateNpcQuests) end)
+
+GuiLibrary:CreateSection(PetsTab, "Hatching")
+GuiLibrary:CreateLabel(PetsTab, "Choose a crystal, then use Auto Hatch or a manual hatch button.")
+
+local crystalNames = {}
+for _, c in ipairs(crystalPrices:GetChildren()) do table.insert(crystalNames, c.Name) end
+table.sort(crystalNames)
+
+local hatchLabel = GuiLibrary:CreateLabel(PetsTab, "Selected: Blue Crystal")
+
+GuiLibrary:CreateDropdown(PetsTab, "Crystal", crystalNames, function(v)
+    State.HatchCrystal = v
+    local price, kind = crystalCost(v)
+    if hatchLabel then hatchLabel.SetText(("Selected: %s  |  %s %s"):format(v, short(price or 0), kind or "Gems")) end
+end)
+
+GuiLibrary:CreateToggle(PetsTab, "Auto Hatch", false, function(v) State.AutoHatch = v end)
+
+GuiLibrary:CreateButton(PetsTab, "Hatch x1", function()
+    spawnTask(function()
+        local ok, info = hatchOnce(State.HatchCrystal)
+        notify("Hatch", ok and info or ("Failed: " .. tostring(info)), ok and "success" or "error")
+    end)
+end)
+
+GuiLibrary:CreateButton(PetsTab, "Hatch x10", function()
+    spawnTask(function()
+        local got = 0
+        for _ = 1, 10 do
+            if hatchOnce(State.HatchCrystal) then got = got + 1 else break end
+            task.wait(0.3)
+        end
+        notify("Hatch", got .. " pets hatched", got > 0 and "success" or "warning")
+    end)
+end)
+
+GuiLibrary:CreateSection(PetsTab, "Management")
+
+GuiLibrary:CreateLabel(PetsTab, "Perk pets rank first and are never auto-sold:")
+GuiLibrary:CreateLabel(PetsTab, "Swift Samurai +15% rep speed  |  Powercore Hound +25% strength, +15% durability")
+GuiLibrary:CreateLabel(PetsTab, "Tribal Overlord +2 rebirths each  |  Speedy Sally cheaper rebirths")
+
+GuiLibrary:CreateToggle(PetsTab, "Automatically Equip Best Pets", false, function(v) State.AutoEquipPets = v end)
+GuiLibrary:CreateButton(PetsTab, "Equip Best Pets Now", function() spawnTask(equipBestPets) end)
+
+GuiLibrary:CreateMultiSelect(PetsTab, "Auto Sell Rarities", {"Basic", "Rare", "Epic", "Unique", "Advanced"}, {}, function(sel)
+    State.SellRarities = sel or {}
+end)
+
+GuiLibrary:CreateToggle(PetsTab, "Auto Sell Selected Rarities", false, function(v) State.AutoSellPets = v end)
+GuiLibrary:CreateButton(PetsTab, "Sell Selected Rarities Now", function() spawnTask(sellJunkPets) end)
+
+local currentPetNames = inventoryPetNames()
+if #currentPetNames == 0 then currentPetNames = {"No pets found"} end
+
+GuiLibrary:CreateLabel(PetsTab, "Exact-name delete removes every unequipped copy; equipped and perk pets are protected.")
+local petDeleteDropdown = GuiLibrary:CreateMultiSelect(PetsTab, "Auto Delete Pet Names", currentPetNames, {}, function(sel)
+    State.DeletePetNames = sel or {}
+end)
+GuiLibrary:CreateToggle(PetsTab, "Auto Delete Selected Pets", false, function(v) State.AutoDeletePets = v end)
+GuiLibrary:CreateButton(PetsTab, "Delete Selected Pets Now", function()
+    spawnTask(function()
+        local n = deleteSelectedPets()
+        notify("Pets", n .. " pet(s) deleted", n > 0 and "success" or "warning")
+    end)
+end)
+
+local fuseStatusLabel, petFuseDropdown
+if workspace:FindFirstChild("PetMachine") then
+    GuiLibrary:CreateSection(PetsTab, "Pet Fusion")
+    GuiLibrary:CreateLabel(PetsTab, "Each fuse uses 4 matching copies. Evolved and normal copies are batched separately.")
+    fuseStatusLabel = GuiLibrary:CreateLabel(PetsTab, "Fuse status: " .. Runtime.FuseStatus)
+    petFuseDropdown = GuiLibrary:CreateMultiSelect(PetsTab, "Pets To Auto Fuse", currentPetNames, {}, function(sel)
+        State.FusePetNames = sel or {}
+    end)
+    GuiLibrary:CreateToggle(PetsTab, "Auto Fuse Selected Pets", false, function(v) State.AutoFusePets = v end)
+    GuiLibrary:CreateButton(PetsTab, "Fuse Selected Ready Pets Now", function()
+        spawnTask(function()
+            local n = fuseSelectedPets()
+            notify("Pet Fusion", n > 0 and Runtime.FuseStatus or ("No action: " .. Runtime.FuseStatus), n > 0 and "success" or "warning")
+        end)
+    end)
+else
+    GuiLibrary:CreateSection(PetsTab, "Pet Enchanting")
+    GuiLibrary:CreateLabel(PetsTab, "The fusion machine is absent in this update. Enchant quest automation is in Collect.")
+end
+
+spawnTask(function()
+    local lastSignature = ""
+    while running() do
+        local names = inventoryPetNames()
+        local signature = table.concat(names, "\0")
+        if signature ~= lastSignature then
+            lastSignature = signature
+            if #names == 0 then names = {"No pets found"} end
+            local valid = {}
+            for _, name in ipairs(names) do
+                if name ~= "No pets found" and State.DeletePetNames[name] then valid[name] = true end
+            end
+            petDeleteDropdown.UpdateOptions(names, true)
+            petDeleteDropdown.SetValue(valid)
+            valid = {}
+            for _, name in ipairs(names) do
+                if name ~= "No pets found" and State.FusePetNames[name] then valid[name] = true end
+            end
+            if petFuseDropdown then
+                petFuseDropdown.UpdateOptions(names, true)
+                petFuseDropdown.SetValue(valid)
+            end
+        end
+        if fuseStatusLabel then fuseStatusLabel.SetText("Fuse status: " .. Runtime.FuseStatus) end
+        task.wait(2)
+    end
+end)
+
+GuiLibrary:CreateSection(StatsTab, "Live Stats")
+
+local sStrength   = GuiLibrary:CreateLabel(StatsTab, "Strength: -")
+local sAgility    = GuiLibrary:CreateLabel(StatsTab, "Agility: -")
+local sDurability = GuiLibrary:CreateLabel(StatsTab, "Durability: -")
+local sCurrency   = GuiLibrary:CreateLabel(StatsTab, "Gems: -")
+local sRebirths   = GuiLibrary:CreateLabel(StatsTab, "Rebirths: -")
+
+GuiLibrary:CreateProgressBar(StatsTab, "Progress To Rebirth", function()
+    local need = rebirthTarget()
+    if need <= 0 or need == math.huge then return 0 end
+    return Strength.Value / need
+end)
+
+GuiLibrary:CreateSection(StatsTab, "Session")
+
+local sRate    = GuiLibrary:CreateLabel(StatsTab, "Gains/min: -")
+local sSession = GuiLibrary:CreateLabel(StatsTab, "Session: -")
+
+GuiLibrary:CreateButton(StatsTab, "Reset Session Counters", function()
+    Runtime.Reps, Runtime.Hatched, Runtime.Claimed = 0, 0, 0
+    Runtime.RebirthCount, Runtime.Boosts, Runtime.Upgrades, Runtime.Evolved = 0, 0, 0, 0
+    Runtime.BossDamage, Runtime.BossKills = 0, 0
+    Runtime.StartClock = os.clock()
+    Runtime.StartStats = {Strength = Strength.Value, Agility = Agility.Value, Durability = Durability.Value}
+end)
+
+GuiLibrary:CreateSection(MiscTab, "Utility")
+GuiLibrary:CreateLabel(MiscTab, "Anti-AFK and notifications are enabled automatically.")
+GuiLibrary:CreateToggle(MiscTab, "Always Stay In Muscle King Gym", false, function(v)
+    State.AlwaysKingsGym = v
+    Runtime.CurrentArea = nil
+    if v and not farmIntentionallyOutsideKingGym() then spawnTask(teleportToKingsGym) end
+    if State.FarmMode ~= "Off" then startFarm() end
+end)
+
+GuiLibrary:CreateSection(MiscTab, "Teleport")
+
+local selectedArea = AREA_DEFS[1]
+GuiLibrary:CreateDropdown(MiscTab, "Area", areaOptions, function(label)
+    for _, area in ipairs(AREA_DEFS) do
+        if area.label == label then selectedArea = area break end
+    end
+end)
+
+GuiLibrary:CreateButton(MiscTab, "Teleport To Area", function()
+    spawnTask(function()
+        if not selectedArea or not alive() then return end
+        Runtime.FarmToken = Runtime.FarmToken + 1
+        local ok = travelToArea(selectedArea)
+        notify("Teleport", ok and ("Reached " .. selectedArea.id) or ("Could not reach " .. selectedArea.id),
+            ok and "success" or "error")
+        if State.FarmMode ~= "Off" then startFarm() end
+    end)
+end)
+
+GuiLibrary:CreateButton(MiscTab, "Rejoin Server", function()
+    pcall(function() Remotes.Rejoin:FireServer() end)
+    pcall(function() game:GetService("TeleportService"):Teleport(game.PlaceId, LocalPlayer) end)
+end)
+
+GuiLibrary:CreateSection(MiscTab, "Session Control")
+
+GuiLibrary:CreateButton(MiscTab, "Stop Everything", function()
+    State.AutoHatch, State.AutoBoosts, State.AutoUltimates = false, false, false
+    State.AutoChests, State.AutoGroup, State.AutoGifts, State.AutoWheel, State.AutoQuests = false, false, false, false, false
+    State.AutoBuyOverchargedShop = false
+    State.AutoEnchantQuest = false
+    Runtime.EnchantDiscardFarm = true
+    State.AutoEquipPets, State.AutoSellPets, State.AutoDeletePets = false, false, false
+    State.AutoFusePets, State.AutoRebirth, State.AlwaysKingsGym, State.AutoKillBoss = false, false, false, false
+    Runtime.BossToken = Runtime.BossToken + 1
+    setFarmMode("Off")
+    notify("Auto Farm", "All automation stopped", "warning")
+end)
+
+function Enchant.restoreFarm()
+    if not Runtime.EnchantFarmSaved then return end
+    local saved = Runtime.EnchantFarmSaved
+    Runtime.EnchantFarmSaved = nil
+    if Runtime.EnchantDiscardFarm then
+        Runtime.EnchantDiscardFarm = false
+        return
+    end
+    State.FarmMethod = saved.method
+    State.StrengthSource = saved.method
+    State.SourcePreference = saved.method
+    State.SelectedMachine = saved.machine
+    State.FarmMode = saved.mode
+    pcall(sourceMethodDropdown.SetValue, saved.method)
+    pcall(machineDropdown.SetValue, saved.machine)
+    pcall(farmModeDropdown.SetValue, saved.mode)
+    updateSourceControls()
+    if saved.mode == "Off" then stopFarm("Idle") else startFarm() end
+end
+
+function Enchant.setFarm(mode, method)
+    if not Runtime.EnchantFarmSaved then
+        Runtime.EnchantFarmSaved = {
+            mode = State.FarmMode,
+            method = State.FarmMethod,
+            machine = State.SelectedMachine,
+        }
+    end
+    if State.FarmMode == mode and State.FarmMethod == method
+        and (method ~= "Machines" or State.SelectedMachine == "Auto (Best)") then return end
+    State.FarmMethod = method
+    State.StrengthSource = method
+    State.SourcePreference = method
+    State.SelectedMachine = "Auto (Best)"
+    State.FarmMode = mode
+    Runtime.Rates = {}
+    Runtime.Blacklist = {}
+    pcall(sourceMethodDropdown.SetValue, method)
+    pcall(machineDropdown.SetValue, "Auto (Best)")
+    pcall(farmModeDropdown.SetValue, mode)
+    updateSourceControls()
+    startFarm()
+end
+
+spawnTask(function()
+    local brawl = sharedFolder:WaitForChild("state"):WaitForChild("Brawl")
+    local brawlController
+    local lastClaim = 0
+    while running() do
+        elevate()
+        if not State.AutoEnchantQuest then
+            Enchant.restoreFarm()
+            Runtime.EnchantQuestStatus = "Stopped"
+            Runtime.EnchantBrawlJoined = false
+        else
+            local quest, objective, progress, goal = Enchant.objective()
+            if not quest then
+                Enchant.restoreFarm()
+                Runtime.EnchantQuestStatus = "All available enchant quests completed; waiting for reset"
+            elseif goal <= 0 then
+                Enchant.restoreFarm()
+                Runtime.EnchantQuestStatus = quest.Name .. ": invalid objective"
+            elseif progress >= goal then
+                Enchant.restoreFarm()
+                Runtime.EnchantQuestStatus = quest.Name .. ": claiming reward"
+                if os.clock() - lastClaim >= 2 and gf("checkForCompleteQuest", quest) == true then
+                    lastClaim = os.clock()
+                    fire(Remotes.Quests, "collectQuest", quest)
+                end
+            else
+                Runtime.EnchantQuestStatus = ("%s: %s %s/%s"):format(
+                    quest.Name, objective, short(progress), short(goal))
+                if objective == "Brawls Joined" then
+                    Enchant.restoreFarm()
+                    local active = brawl:GetAttribute("BrawlInProgress") == true
+                    local started = brawl:GetAttribute("BrawlStarted") == true
+                    if not active then
+                        Runtime.EnchantBrawlJoined = false
+                        Runtime.EnchantBrawlLastTry = 0
+                        Runtime.EnchantBrawlProgressAtTry = progress
+                    elseif not started then
+                        if Runtime.EnchantBrawlLastTry > 0
+                            and progress > Runtime.EnchantBrawlProgressAtTry then
+                            Runtime.EnchantBrawlJoined = true
+                        end
+                        if not Runtime.EnchantBrawlJoined
+                            and os.clock() - Runtime.EnchantBrawlLastTry >= 3 then
+                            Runtime.EnchantBrawlLastTry = os.clock()
+                            Runtime.EnchantBrawlProgressAtTry = progress
+                            if not brawlController then
+                                local ok, controller = pcall(require,
+                                    ReplicatedStorage.client.controllers.BrawlController)
+                                elevate()
+                                if ok then brawlController = controller end
+                            end
+                            if brawlController then
+                                pcall(function() brawlController:AcceptBrawl() end)
+                                elevate()
+                            end
+                        end
+                    end
+                elseif objective == "Machine Reps" then
+                    Enchant.setFarm("Strength", "Machines")
+                elseif objective == "Agility" or objective == "Durability" then
+                    Enchant.setFarm(objective, "Auto (Fastest)")
+                elseif objective == "Evolves" then
+                    Enchant.restoreFarm()
+                    if State.EnchantEvolvePets then
+                        local ok, err = pcall(Enchant.tryEvolve, quest)
+                        if not ok then
+                            Runtime.EnchantEvolveAction = "error: " .. tostring(err)
+                            Runtime.EnchantEvolveNextTry = os.clock() + 3
+                        end
+                        Runtime.EnchantQuestStatus = Runtime.EnchantQuestStatus
+                            .. " | " .. Runtime.EnchantEvolveAction
+                    else
+                        Runtime.EnchantQuestStatus = Runtime.EnchantQuestStatus
+                            .. " | Basic pet evolution disabled"
+                    end
+                else
+                    Enchant.restoreFarm()
+                    if objective ~= "Bosses Defeated" then
+                        Runtime.EnchantQuestStatus = Runtime.EnchantQuestStatus
+                            .. " | unsupported objective"
+                    end
+                end
+            end
+        end
+        if Runtime.EnchantQuestLabel then
+            Runtime.EnchantQuestLabel.SetText("Enchant quest: " .. Runtime.EnchantQuestStatus)
+        end
+        task.wait(State.AutoEnchantQuest and 0.25 or 0.75)
+    end
+    Enchant.restoreFarm()
+end)
+
+spawnTask(function()
+    local repsProgress = repsCounter()
+    local lastReps = repsProgress and repsProgress.Value or 0
+    local repsStart = lastReps
+    while running() do
+        elevate()
+        local elapsed = math.max(os.clock() - Runtime.StartClock, 1)
+        local perMin = 60 / elapsed
+        if statusLabel then statusLabel.SetText("Status: " .. Runtime.Status) end
+        if targetLabel then targetLabel.SetText("Target: " .. Runtime.Target) end
+        if bossStatusLabel then bossStatusLabel.SetText("Boss: " .. Runtime.BossStatus) end
+        if benchLabel then benchLabel.SetText("Benchmark: " .. Runtime.Bench) end
+        if rebirthLabel then
+            rebirthLabel.SetText(("Next rebirth at: %s strength (have %s)"):format(short(rebirthTarget()), short(Strength.Value)))
+        end
+        if boostLabel then
+            local counts = {}
+            for _, tool in ipairs(LocalPlayer.Backpack:GetChildren()) do
+                if TIMED_BOOSTS[tool.Name] or INSTANT_BOOSTS[tool.Name] then
+                    counts[tool.Name] = (counts[tool.Name] or 0) + 1
+                end
+            end
+            local parts = {}
+            for name, n in pairs(counts) do parts[#parts + 1] = name .. " x" .. n end
+            boostLabel.SetText("Held: " .. (#parts > 0 and table.concat(parts, ", ") or "none"))
+        end
+        if ultLabel then
+            local owned, total = 0, 0
+            for _, u in ipairs(gameUltimates:GetChildren()) do
+                local maxUp = u:FindFirstChild("maxUpgrades")
+                local lvl = dataIndex("ultimatesFolder", u.Name)
+                if type(lvl) ~= "number" then lvl = 0 end
+                owned = owned + lvl
+                total = total + (maxUp and maxUp.Value or 0)
+            end
+            ultLabel.SetText(("Ultimates: %d/%d levels  |  Rebirths available: %s"):format(owned, total, short(Rebirths.Value)))
+        end
+        if sStrength then sStrength.SetText("Strength: " .. short(Strength.Value)) end
+        if sAgility then sAgility.SetText("Agility: " .. short(Agility.Value)) end
+        if sDurability then sDurability.SetText("Durability: " .. short(Durability.Value)) end
+        if sCurrency then
+            sCurrency.SetText(("Gems: %s   Tokens: %s   Overcharged Shards: %s"):format(
+                short(Gems.Value), short(Tokens.Value), short(OverchargedShards.Value)))
+        end
+        if sRebirths then sRebirths.SetText("Rebirths: " .. short(Rebirths.Value)) end
+        if sRate then
+            sRate.SetText(("Gains/min  Str %s  Agi %s  Dur %s"):format(
+                short(math.floor((Strength.Value - Runtime.StartStats.Strength) * perMin)),
+                short(math.floor((Agility.Value - Runtime.StartStats.Agility) * perMin)),
+                short(math.floor((Durability.Value - Runtime.StartStats.Durability) * perMin))))
+        end
+        if sSession then
+            local landed = repsProgress and (repsProgress.Value - repsStart) or 0
+            sSession.SetText(("Reps landed: %d (%.1f/s)   Sent: %d   Hatched: %d   Fused: %d   Claims: %d   Boosts: %d   Ults: %d   Rebirths: %d   Bosses: %d")
+                :format(landed, landed / elapsed, Runtime.Reps, Runtime.Hatched, Runtime.Evolved,
+                        Runtime.Claimed, Runtime.Boosts, Runtime.Upgrades, Runtime.RebirthCount, Runtime.BossKills))
+        end
+        task.wait(0.5)
+    end
+end)
+
+-- Atualizacao agrupada dos indicadores do Dashboard e Logs.
+spawnTask(function()
+    while running() do
+        local elapsed = math.max(0, os.clock() - Runtime.StartClock)
+        local hours = math.floor(elapsed / 3600)
+        local minutes = math.floor((elapsed % 3600) / 60)
+        local seconds = math.floor(elapsed % 60)
+        if dashStatus then dashStatus.SetText("Status: " .. tostring(Runtime.Status)) end
+        if dashFarm then dashFarm.SetText("Farm mode: " .. tostring(State.FarmMode)) end
+        if dashTarget then dashTarget.SetText("Target: " .. tostring(Runtime.Target)) end
+        if dashArea then dashArea.SetText("Current area: " .. tostring(Runtime.CurrentArea or "-")) end
+        if dashTime then dashTime.SetText(("Session time: %02d:%02d:%02d"):format(hours, minutes, seconds)) end
+        if dashTasks then dashTasks.SetText("Active tasks: " .. tostring(Diagnostics.ActiveTasks)) end
+        if dashCounters then
+            dashCounters.SetText(("Reps: %d | Hatched: %d | Claims: %d | Bosses: %d"):format(
+                Runtime.Reps, Runtime.Hatched, Runtime.Claimed, Runtime.BossKills))
+        end
+        task.wait(1)
+    end
+end, "Dashboard updater")
+
+Diagnostics:Add("INFO", "Improved interface loaded")
+
+SESSION.State = State
+SESSION.Runtime = Runtime
+SESSION.Diagnostics = Diagnostics
+SESSION.api = {
+    startFarm = function() startFarm() end,
+    setMode = setFarmMode,
+    stopFarm = stopFarm,
+    generation = MY_GENERATION,
+    generationAlive = generationAlive,
+    ui = {farmMode = farmModeDropdown, farmMethod = sourceMethodDropdown, farmAreas = farmAreaDropdown,
+        machine = machineDropdown, tool = toolDropdown, fusePets = petFuseDropdown,
+        enchantQuest = Runtime.EnchantQuestToggle, enchantEvolve = Runtime.EnchantEvolveToggle,
+        overchargedShop = Runtime.OverchargedShopToggle, overchargedShopItems = Runtime.OverchargedShopDropdown},
+    candidateSources = candidateSources,
+    teleportToKingsGym = teleportToKingsGym,
+    machineSources = machineSources,
+    toolSources = toolSources,
+    rebirthTarget = rebirthTarget,
+    useBoosts = useBoosts,
+    upgradeUltimates = upgradeUltimates,
+    claimChests = claimChests,
+    claimGifts = claimGifts,
+    collectQuests = collectQuests,
+    acceptNpcQuests = acceptNpcQuests,
+    equipBestPets = equipBestPets,
+    deleteSelectedPets = deleteSelectedPets,
+    evolveReadyPets = evolveReadyPets,
+    fuseSelectedPets = fuseSelectedPets,
+    findActiveBoss = Boss.findActive,
+    killBoss = Boss.kill,
+    travelToArea = travelToArea,
+    findArea = function(id) return AREA_BY_ID[id] end,
+    hatchOnce = hatchOnce,
+    getOverchargedShopState = Enchant.Shop.getState,
+    buyOverchargedShopPass = Enchant.Shop.buyPass,
+    rebirthChain = rebirthChain,
+}
+
+notify("Muscle Legends", "Reworked auto farm loaded", "success", 4)
