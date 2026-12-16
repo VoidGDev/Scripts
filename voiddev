@@ -35,7 +35,7 @@ end
 
 -- ── [3] CARREGAR VOID DEV LIB v4 ─────────────────────────────────────
 local GuiLibrary = loadstring(game:HttpGet(
-    "https://raw.githubusercontent.com/VoidGDev/Scripts/refs/heads/main/libv4.lua"
+    "https://raw.githubusercontent.com/VoidGDev/Scripts/refs/heads/main/libv4"
 ))()
 
 -- ── [4] SERVIÇOS ─────────────────────────────────────────────────────
